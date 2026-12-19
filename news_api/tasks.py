@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import article_archive
 import news_crawler
 import url_extract
 from gne import GeneralNewsExtractor
@@ -17,6 +18,8 @@ from news_api.settings import Settings
 from url_extract import close_thread_browser, normalize_images_for_update
 
 LOG = logging.getLogger("news_api.tasks")
+API_CRAWL_MAX_WORKERS = 4
+API_CRAWL_MAX_DAYS = 3650
 
 
 
@@ -93,12 +96,16 @@ def execute_crawl(payload: dict[str, Any], settings: Settings) -> dict[str, Any]
         since = payload.get("since")
         if since:
             cutoff = dt.datetime.strptime(str(since), "%Y-%m-%d").replace(tzinfo=tz)
+            earliest = (dt.datetime.now(tz) - dt.timedelta(days=API_CRAWL_MAX_DAYS)).date()
+            if cutoff.date() < earliest:
+                raise ValueError(f"since 不能早于 {API_CRAWL_MAX_DAYS} 天前")
         else:
             days = int(payload.get("days") or config.get("days", 3))
+            days = max(1, min(days, API_CRAWL_MAX_DAYS))
             cutoff = dt.datetime.now(tz) - dt.timedelta(days=days)
 
         workers = int(payload.get("workers") or config.get("workers", 3))
-        workers = max(1, min(workers, len(sources)))
+        workers = max(1, min(workers, len(sources), API_CRAWL_MAX_WORKERS))
         limit_per_source = int(payload.get("limit_per_source") or 0)
         force = bool(payload.get("force"))
 
@@ -170,10 +177,8 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
     else:
         tz_name = settings.timezone
     ensure_url_allowed(url, allow_private=settings.allow_private_urls)
-    validator = (
-        None
-        if settings.allow_private_urls
-        else (lambda target: ensure_url_allowed(target, allow_private=False))
+    validator = lambda target: ensure_url_allowed(  # noqa: E731
+        target, allow_private=settings.allow_private_urls
     )
     Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = news_crawler.init_db(settings.db_path)
@@ -196,6 +201,7 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
             GeneralNewsExtractor(),
             allow_browser=settings.extract_allow_browser,
             url_validator=validator,
+            pin_connection=not settings.allow_private_urls,
             title_xpath=title_xpath,
             publish_time_xpath=publish_time_xpath,
             body_xpath=body_xpath,
@@ -317,11 +323,12 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
         error = "" if publish_dt is not None else "无法解析发布日期"
         # 回退到列表日期时详情原文不再对应当前发布时间，清空避免误导下游。
         publish_raw_for_save = "" if publish_source == "list" else publish_raw
+        source_html = str(result.get("_source_html") or "")
         article_id = news_crawler.save_article(
             conn,
             source,
             url,
-            title=news_crawler.clean_text(result.get("title")),
+            title=news_crawler.clean_title(result.get("title")),
             publish_time=publish_text,
             publish_time_source=publish_source,
             publish_time_raw=publish_raw_for_save,
@@ -335,13 +342,15 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
             images=normalize_images_for_update(result.get("images"), url),
             status=status,
             error=error,
+            archive_payload=source_html or None,
+            archive_kind=article_archive.KIND_RAW_HTML if source_html else "",
         )
         return {
             "article_id": article_id,
             "source": source,
             "url": url,
             "status": status,
-            "title": news_crawler.clean_text(result.get("title")),
+            "title": news_crawler.clean_title(result.get("title")),
             "published_at": publish_dt.isoformat() if publish_dt else None,
             "content_length": len(news_crawler.clean_text(raw_content)),
             "is_video": bool(result.get("is_video")),

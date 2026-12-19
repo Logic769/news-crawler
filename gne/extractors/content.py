@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+from itertools import islice
 from typing import Any
 
 from lxml.html import HtmlElement, etree
@@ -48,6 +49,7 @@ PUNCTUATION = frozenset({
 
 
 LOG = logging.getLogger(__name__)
+MAX_CONTENT_NODES = 20_000
 
 
 class ContentExtractor:
@@ -148,7 +150,11 @@ class ContentExtractor:
 
         host = host or config.get("host", "")
         include_body_html = with_body_html or config.get("with_body_html", False)
-        for node in iter_node(body):
+        nodes = list(islice(iter_node(body), MAX_CONTENT_NODES + 1))
+        if len(nodes) > MAX_CONTENT_NODES:
+            LOG.warning("正文节点数超过上限 %d，已截断", MAX_CONTENT_NODES)
+            nodes = nodes[:MAX_CONTENT_NODES]
+        for node in nodes:
             if use_visiable_info:
                 if not node.attrib.get("is_visiable", True):
                     continue

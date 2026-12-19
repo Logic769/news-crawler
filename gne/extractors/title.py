@@ -72,7 +72,7 @@ class TitleExtractor:
 
     def extract_by_htag_and_title(self, element: HtmlElement) -> str:
         """Find the heading text sharing the longest substring with the title."""
-        h_tag_texts_list = element.xpath(TITLE_HTAG_AND_TITLE_XPATH)
+        h_tag_texts_list = element.xpath(f"{TITLE_HTAG_AND_TITLE_XPATH}[position() <= 50]")
         title_text = "".join(element.xpath("//title/text()"))
         news_title = ""
         for h_tag_text in h_tag_texts_list:
@@ -101,9 +101,9 @@ class TitleExtractor:
                     data = data[0]
                 if isinstance(data, dict):
                     headline = data.get("headline") or data.get("name", "")
-                    if headline and len(headline) >= 4:
+                    if isinstance(headline, str) and len(headline) >= 4:
                         return headline.strip()
-            except (json.JSONDecodeError, IndexError, TypeError):
+            except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
                 continue
         return ""
 

@@ -736,7 +736,8 @@ class ApiTransportTest(unittest.TestCase):
         )
 
     def test_fetch_json_without_validator_keeps_default_handlers(self) -> None:
-        # 反向守护：直接调用（无 url_validator）不该被强行钉扎/禁代理。
+        # 反向守护：直接调用（无 url_validator）不该被强行钉扎/禁代理，
+        # 但仍需拒绝非 http(s) 重定向并剥离跨源凭据。
         import url_extract
 
         with mock.patch.object(url_extract.urllib.request, "build_opener") as opener:
@@ -744,7 +745,7 @@ class ApiTransportTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 url_extract.fetch_json("https://example.com/api")
         handlers = [type(item).__name__ for item in opener.call_args.args]
-        self.assertEqual(handlers, ["HTTPSHandler"])
+        self.assertEqual(handlers, ["_ValidatingRedirectHandler", "HTTPSHandler"])
 
 
 class ApiProcessEntryTest(unittest.TestCase):

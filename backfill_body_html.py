@@ -69,10 +69,14 @@ def find_raw_candidates(
     overwrite: bool = False,
 ) -> list[tuple[str, str, str]]:
     """找出可直接从库内 raw_content/content 派生 body_html 的行（不联网）。"""
+    raw_expr = (
+        "COALESCE(NULLIF(TRIM(raw_content, char(9,10,13,32)),''), "
+        "TRIM(content, char(9,10,13,32)))"
+    )
     sql = (
-        "SELECT source, url, COALESCE(NULLIF(raw_content,''), content) AS raw "
+        f"SELECT source, url, {raw_expr} AS raw "
         "FROM articles WHERE status IN ('ok','unknown_date') "
-        "AND COALESCE(NULLIF(raw_content,''), content) IS NOT NULL"
+        f"AND {raw_expr} <> ''"
     )
     if not overwrite:
         sql += " AND (body_html IS NULL OR body_html = '')"

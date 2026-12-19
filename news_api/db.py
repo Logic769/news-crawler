@@ -130,6 +130,12 @@ def row_to_article(
     stored_length = row["content_length"] if "content_length" in keys else None
     content_length = int(stored_length) if stored_length is not None else len(content)
     article_id = row["article_id"] or article_id_for(source, url)
+    stored_utc = str(row["publish_time_utc"] or "").strip() if "publish_time_utc" in keys else ""
+    stored_utc_iso = (
+        utc_iso_or_none(stored_utc, "UTC")
+        if stored_utc and str(row["publish_time"] or "").strip()
+        else None
+    )
     return {
         "id": article_id,
         "source": source,
@@ -138,7 +144,7 @@ def row_to_article(
         "list_title": row["list_title"] or "",
         "author": row["author"] or "",
         "published_at": iso_or_none(row["publish_time"], tz_name),
-        "published_at_utc": utc_iso_or_none(row["publish_time"], tz_name),
+        "published_at_utc": stored_utc_iso or utc_iso_or_none(row["publish_time"], tz_name),
         "published_raw": row["publish_time"] or "",
         "publish_time_source": (row["publish_time_source"] or "")
         if "publish_time_source" in keys
@@ -262,7 +268,7 @@ def query_articles(
         # raw_content（这列体积约为正文两倍，只经由详情接口返回）。
         if include_content:
             columns = (
-                "article_id, source, url, list_title, title, publish_time, timezone, "
+                "article_id, source, url, list_title, title, publish_time, publish_time_utc, timezone, "
                 "publish_time_source, publish_time_raw, list_publish_time, title_source, "
                 "deadline, deadline_raw, project_status, "
                 "author, content, COALESCE(content_length, length(content)) AS content_length, "
@@ -270,7 +276,7 @@ def query_articles(
             )
         else:
             columns = (
-                "article_id, source, url, list_title, title, publish_time, timezone, "
+                "article_id, source, url, list_title, title, publish_time, publish_time_utc, timezone, "
                 "publish_time_source, publish_time_raw, list_publish_time, title_source, "
                 "deadline, deadline_raw, project_status, "
                 "author, COALESCE(content_length, length(content)) AS content_length, "
@@ -317,7 +323,7 @@ def get_article(
     with read_connection(db_path) as conn:
         row = conn.execute(
             "SELECT article_id, source, url, list_title, title, publish_time, "
-            "timezone, publish_time_source, publish_time_raw, list_publish_time, "
+            "publish_time_utc, timezone, publish_time_source, publish_time_raw, list_publish_time, "
             "title_source, deadline, deadline_raw, project_status, "
             "author, content, content_length, raw_content, body_html, images, "
             "status, error, first_seen_at, updated_at "

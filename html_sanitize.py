@@ -64,8 +64,8 @@ def _safe_url(value: str, base_url: str) -> str:
     raw = "".join(ch for ch in raw if ord(ch) >= 0x20)
     if not raw:
         return ""
-    absolute = urljoin(base_url, raw) if base_url else raw
     try:
+        absolute = urljoin(base_url, raw) if base_url else raw
         scheme = urlsplit(absolute).scheme.lower()
     except ValueError:
         return ""
@@ -113,7 +113,13 @@ def sanitize_body_html(raw_html: str | None, base_url: str = "") -> str:
         return ""
     try:
         container = lxml_html.fragment_fromstring(raw, create_parent="div")
-    except (etree.ParserError, ValueError):
+    except (
+        etree.ParserError,
+        etree.XMLSyntaxError,
+        ValueError,
+        AssertionError,
+        IndexError,
+    ):
         return ""
 
     # 深度优先遍历会受 drop_tree 影响，先收集快照再逐个处理。

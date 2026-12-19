@@ -408,15 +408,28 @@ def parse_datetime(
         return now - dt.timedelta(days=2)
 
     if date_format:
+        fmt_has_year = "%Y" in date_format or "%y" in date_format
+        parsed = None
         try:
             parsed = dt.datetime.strptime(text, date_format)
-            # 格式串不含年份（如 %m月%d日）时 strptime 会得到 1900 年；
-            # 调用方给了基准年时必须替换，否则截止时间会被误判为早已过期。
-            if reference_year is not None and "%Y" not in date_format and "%y" not in date_format:
-                parsed = parsed.replace(year=reference_year)
-            return _finalize(parsed.replace(tzinfo=tz))
         except ValueError:
-            pass
+            # %m-%d/%m%d 这类无年份格式按 1900 年解析，非闰年 0229 会在
+            # 上方 strptime 里先抛错，走不到年份替换；用闰年 2000 做基准。
+            if not fmt_has_year:
+                try:
+                    parsed = dt.datetime.strptime(f"2000-{text}", f"%Y-{date_format}")
+                except ValueError:
+                    parsed = None
+        if parsed is not None:
+            if not fmt_has_year:
+                year = reference_year if reference_year is not None else now.year
+                try:
+                    parsed = parsed.replace(year=year)
+                except ValueError:
+                    return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=tz)
+            return _finalize(parsed)
 
     # Day-first format used by some university sites: 04 2026.09
     day_first = re.search(
@@ -640,7 +653,8 @@ def parse_deadline_after(
         last_year = max(local_reference.year + 3, upper.year)
         years = range(first_year, last_year + 1)
     else:
-        years = range(local_reference.year, local_reference.year + 4)
+        # 参考日期在闰年 2 月 29 日之后时，下一个合法闰日可能在第 4 年。
+        years = range(local_reference.year, local_reference.year + 5)
     for year in years:
         parsed = parse_datetime(
             text,
@@ -1449,6 +1463,20 @@ def normalize_xpath(xpath: str) -> str:
     return xpath
 
 
+def _is_http_url(value: str) -> bool:
+    try:
+        return urlsplit(value).scheme.lower() in ("http", "https")
+    except ValueError:
+        return False
+
+
+def _safe_join_url(base_url: str, href: str) -> str:
+    try:
+        return urljoin(base_url, href)
+    except ValueError:
+        return ""
+
+
 def xpath_text(node, xpath: str | None) -> str:
     if not xpath:
         return clean_text(node.text_content())
@@ -1523,7 +1551,9 @@ def parse_list_items(html: str, source: dict, base_url: str) -> list[dict]:
             continue
         if not href:
             continue
-        url = urljoin(base_url, href)
+        url = _safe_join_url(base_url, href)
+        if not _is_http_url(url):
+            continue
         if url in seen:
             continue
         seen.add(url)
@@ -1633,7 +1663,7 @@ def _url_origin(value: str) -> tuple[str, str, int] | None:
     if scheme not in ("http", "https") or not host:
         return None
     try:
-        port = parts.port or (443 if scheme == "https" else 80)
+        port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
     except ValueError:
         return None
     return scheme, host, port
@@ -1667,7 +1697,31 @@ def _pagination_url_validator(source: dict) -> Callable[[str], None]:
     configured: list[Any] = list(source.get("list_urls") or [])
     if source.get("list_url"):
         configured.append(source["list_url"])
-    return _trusted_url_validator(configured)
+    datastore = source.get("datastore")
+    if isinstance(datastore, dict) and datastore.get("url"):
+        configured.append(datastore["url"])
+    return _trusted_url_validator(
+        configured, require_public_for_trusted=bool(source.get("_admin_managed"))
+    )
+
+
+def _article_url_validator(source: dict) -> Callable[[str], None]:
+    """SSRF guard for article detail URLs derived from site/API/datastore config."""
+    configured: list[Any] = []
+    list_urls = source.get("list_urls") or []
+    if isinstance(list_urls, (list, tuple)):
+        configured.extend(list_urls)
+    if source.get("list_url"):
+        configured.append(source["list_url"])
+    for block_name in ("api", "datastore"):
+        block = source.get(block_name)
+        if isinstance(block, dict):
+            for field in ("url", "detail_url", "base_url", "url_template"):
+                if block.get(field):
+                    configured.append(block[field])
+    return _trusted_url_validator(
+        configured, require_public_for_trusted=bool(source.get("_admin_managed"))
+    )
 
 
 def _api_url_validator(settings: dict[str, Any]) -> Callable[[str], None]:
@@ -1675,12 +1729,19 @@ def _api_url_validator(settings: dict[str, Any]) -> Callable[[str], None]:
 
     接口型源没有 list_url，不能复用 _pagination_url_validator；但 api.url
     同样是配置里写死的可信目标，用它承接受同一套策略：只有该 origin 允许
-    内网地址，其余目标必须是公网 http 80 / https 443。
+    内网地址，其余目标必须是公网 http 80 / https 443。detail_url 是显式
+    配置的详情目标，也加入同一锚点集合。
     """
-    return _trusted_url_validator([str(settings.get("url") or "")])
+    configured: list[Any] = []
+    for field in ("url", "detail_url", "base_url", "url_template"):
+        if settings.get(field):
+            configured.append(str(settings[field]))
+    return _trusted_url_validator(configured)
 
 
-def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
+def _trusted_url_validator(
+    configured: list[Any], *, require_public_for_trusted: bool = False
+) -> Callable[[str], None]:
     """Build an SSRF guard anchored on the given configured URLs.
 
     配置里的 URL 是唯一可信目标，且必须 scheme + host + port 完全一致才允许
@@ -1688,6 +1749,8 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
     攻击者即使改下一页链接（或让接口 302 到内网），也不能借爬虫访问未配置
     主机的端口；同端口无法按路径区分，配置主机本身视为可信。连接层解析出
     的可信主机 IP 只在与该主机的配置端口组合时放行，不构成独立的 URL 白名单。
+    require_public_for_trusted=True 用于管理接口录入的站点：即使 origin 命中
+    可信集合，也要求当前解析 IP 为公网，避免校验后 DNS rebinding 到内网。
     """
     trusted_origins: set[tuple[str, str, int]] = set()
     trusted_ports: dict[str, set[int]] = {}
@@ -1755,10 +1818,13 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
         if not host:
             raise UnsafeUrlError("URL 缺少主机名")
         try:
-            port = parts.port or (443 if scheme == "https" else 80)
+            port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
         except ValueError as exc:
             raise UnsafeUrlError(f"URL 端口不合法: {exc}") from exc
         if (scheme, host, port) in trusted_origins:
+            if not require_public_for_trusted:
+                return
+            ensure_url_allowed(target, allow_private=False)
             return
         try:
             address = ipaddress.ip_address(host)
@@ -1769,7 +1835,10 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
                 address = address.ipv4_mapped
             # 连接层会把可信主机解析出的 IP 以字面量 URL 再校验一次；
             # 只有与该主机配置端口组合时放行，不构成独立的 URL 白名单。
-            if (str(address), port) in _resolve_trusted_endpoints():
+            if (
+                not require_public_for_trusted
+                and (str(address), port) in _resolve_trusted_endpoints()
+            ):
                 return
         if port not in (80, 443):
             raise UnsafeUrlError(f"非配置主机只允许 80/443 端口: {target}")
@@ -1779,6 +1848,40 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
             raise UnsafeUrlError(f"拒绝访问非配置主机的内网地址: {target}")
         ensure_url_allowed(target, allow_private=False)
 
+    def _validate_connection(host: str, ip: str, port: int, scheme: str) -> None:
+        """连接层按原始 hostname 判定可信 origin，防 DNS rebinding 到可信 IP。"""
+        host_key = host.lower().strip("[]")
+        trusted = (scheme.lower(), host_key, port) in trusted_origins
+        if trusted and not require_public_for_trusted:
+            return
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError as exc:
+            raise UnsafeUrlError(f"连接地址不合法: {ip!r}") from exc
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if not trusted:
+            # 手工配置的可信主机允许直接用其解析出的 IP:port（兼容旧行为）。
+            try:
+                host_address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = (
+                    ipaddress.ip_address(host_key)
+                )
+            except ValueError:
+                host_address = None
+            if isinstance(host_address, ipaddress.IPv6Address) and host_address.ipv4_mapped is not None:
+                host_address = host_address.ipv4_mapped
+            if (
+                not require_public_for_trusted
+                and host_address is not None
+                and (str(host_address), port) in _resolve_trusted_endpoints()
+            ):
+                return
+            if port not in (80, 443):
+                raise UnsafeUrlError(f"非配置主机只允许 80/443 端口: {host}")
+        if not address.is_global:
+            raise UnsafeUrlError(f"拒绝访问非配置主机的内网地址: {host}")
+
+    _validator.validate_connection = _validate_connection  # type: ignore[attr-defined]
     return _validator
 
 
@@ -2024,26 +2127,26 @@ def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[s
                 text = value.strip()
                 onclick_target = _onclick_target(text)
                 if onclick_target:
-                    return urljoin(page_url, onclick_target)
+                    return _safe_join_url(page_url, onclick_target)
                 href = _usable_href(text)
                 if href and any(token in href for token in ("/", "?", ".html")):
-                    return urljoin(page_url, href)
+                    return _safe_join_url(page_url, href)
                 continue
             if not isinstance(getattr(value, "tag", None), str):
                 continue
             href = _usable_href(value.get("href"))
             if href:
-                return urljoin(page_url, href)
+                return _safe_join_url(page_url, href)
             onclick_target = _onclick_target(str(value.get("onclick") or ""))
             if onclick_target:
-                return urljoin(page_url, onclick_target)
+                return _safe_join_url(page_url, onclick_target)
             text = clean_text(value.text_content())
             onclick_target = _onclick_target(text)
             if onclick_target:
-                return urljoin(page_url, onclick_target)
+                return _safe_join_url(page_url, onclick_target)
             href = _usable_href(text)
             if href and any(token in href for token in ("/", "?", ".html")):
-                return urljoin(page_url, href)
+                return _safe_join_url(page_url, href)
 
     for anchor in doc.xpath("//a"):
         rel = str(anchor.get("rel") or "").lower()
@@ -2055,10 +2158,10 @@ def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[s
             continue
         href = _usable_href(anchor.get("href"))
         if href:
-            return urljoin(page_url, href)
+            return _safe_join_url(page_url, href)
         onclick_target = _onclick_target(str(anchor.get("onclick") or ""))
         if onclick_target:
-            return urljoin(page_url, onclick_target)
+            return _safe_join_url(page_url, onclick_target)
     return ""
 
 
@@ -2092,11 +2195,17 @@ def _api_request_payload(settings: dict[str, Any], page: int) -> dict[str, Any]:
 
 
 def _api_fill_detail(
-    entry: dict[str, Any], item: Any, settings: dict[str, Any], url_validator: Any
+    entry: dict[str, Any],
+    item: Any,
+    settings: dict[str, Any],
+    url_validator: Any,
+    delay: float = 0.0,
 ) -> None:
     """列表接口不带正文时，按 detail_url 再取一次详情 JSON 填充正文。"""
     if not settings["detail_url"] or entry.get("content"):
         return
+    if delay > 0:
+        time.sleep(delay)
     item_id = _api_string(_dig(item, settings["id_field"]))
     if not item_id and "{id}" in settings["detail_url"]:
         LOG.warning(
@@ -2192,6 +2301,14 @@ def _api_item_to_entry(
     except ValueError:
         LOG.warning(
             "站点 %r 的接口条目链接无法解析，已跳过：%r（%r）",
+            source.get("name"),
+            title,
+            raw_url,
+        )
+        return None
+    if not _is_http_url(url):
+        LOG.warning(
+            "站点 %r 的接口条目链接不是 http(s)，已跳过：%r（%r）",
             source.get("name"),
             title,
             raw_url,
@@ -2550,12 +2667,12 @@ def _collect_api_entries(
             )
             if entry is None:
                 continue
-            if settings["detail_url"] and not entry.get("content"):
-                _api_fill_detail(entry, item, settings, api_validator)
             page_items.append(entry)
             if entry["url"] in seen_urls:
                 continue
             seen_urls.add(entry["url"])
+            if settings["detail_url"] and not entry.get("content"):
+                _api_fill_detail(entry, item, settings, api_validator, delay=delay)
             fresh_items.append(entry)
         if not page_items or not fresh_items:
             stop_reason = "empty"
@@ -2758,7 +2875,9 @@ def collect_list_entries(
     )["items"]
 
 
-def fetch_article_html(url: str) -> tuple[str, bool] | None:
+def fetch_article_html(
+    url: str, *, url_validator: Callable[[str], None] | None = None
+) -> tuple[str, bool] | None:
     """Fetch an article, returning (html, already_rendered).
 
     already_rendered tells extract_article whether the HTML came from the
@@ -2766,7 +2885,10 @@ def fetch_article_html(url: str) -> tuple[str, bool] | None:
     GNE still considers the content short or empty.
     """
     try:
-        return fetch_html(url), False
+        return (
+            fetch_html(url, url_validator=url_validator, pin_connection=False),
+            False,
+        )
     except urllib.error.HTTPError as exc:
         # 404/410/500 之类渲染后仍然是同样的错误，回退只会白等一次浏览器
         # 启动（实测单条 1.84s）；只有“被拒绝”的错误才值得换浏览器再试。
@@ -2774,11 +2896,14 @@ def fetch_article_html(url: str) -> tuple[str, bool] | None:
             LOG.warning("直接抓取文章失败 %s (HTTP %s)，不回退浏览器。", url, exc.code)
             return None
         LOG.warning("直接抓取文章被拒绝 %s (HTTP %s)，尝试浏览器。", url, exc.code)
-        rendered = fetch_html_with_browser(url)
+        rendered = fetch_html_with_browser(url, url_validator=url_validator)
         return (rendered, True) if rendered else None
+    except UnsafeUrlError:
+        LOG.warning("文章地址被安全校验拒绝：%s", url)
+        return None
     except Exception as exc:
         LOG.warning("直接抓取文章失败 %s (%s)，尝试浏览器。", url, exc)
-        rendered = fetch_html_with_browser(url)
+        rendered = fetch_html_with_browser(url, url_validator=url_validator)
         return (rendered, True) if rendered else None
 
 
@@ -2791,6 +2916,7 @@ def extract_article(
     publish_time_xpath: str = "",
     body_xpath: str = "",
     body_mode: str = "",
+    url_validator: Callable[[str], None] | None = None,
 ) -> dict | None:
     """用已抓取的 HTML 抽取一篇文章（与 url_extract.extract_article 共用实现）。
 
@@ -2805,6 +2931,7 @@ def extract_article(
         url,
         extractor,
         allow_browser=True,
+        url_validator=url_validator,
         already_rendered=already_rendered,
         title_xpath=title_xpath,
         publish_time_xpath=publish_time_xpath,
@@ -3303,6 +3430,7 @@ def _process_project_entry(
     # 按运行环境本地时区生成墙钟、换算时又用别的时区。
     tz_name = source.get("timezone") or "Asia/Shanghai"
     content_required = bool(source.get("content_required", False))
+    article_validator = _article_url_validator(source)
 
     # 只认 deadline 列。绝不回退到 parsed（列表发布时间）：项目站点若误配
     # date_xpath 而漏配 deadline_xpath，回退会把发布时间写成截止时间，
@@ -3354,6 +3482,11 @@ def _process_project_entry(
     archived_html = ""
 
     def _save(status: str, **kwargs: Any) -> str:
+        # --force 只跳过“已入库”的争用，不改变窗口分类：过期项目行重抓后
+        # 仍必须落 old，不能因为 force 就写成 ok / no_content / error。
+        if status in ("ok", "no_content", "error") and deadline_dt is not None and deadline_dt < cutoff:
+            status = "old"
+            kwargs.pop("error", None)
         # 项目申报的列表标题就是公告标题；详情页常是登录墙，GNE 抽到的
         # <title> 往往是站点名，因此统一以列表标题作为展示标题。
         kwargs.setdefault("title", entry.get("title", ""))
@@ -3365,7 +3498,8 @@ def _process_project_entry(
         kwargs.setdefault("publish_time_raw", publish_raw)
         kwargs.setdefault("list_publish_time", publish_text)
         # 只要本次确实抓到了页面就归档：no_content（抽不出正文）恰恰是最需要
-        # 回看原始页面的场景。old 在抓取前就返回，此时 archived_html 仍为空。
+        # 回看原始页面的场景。非 force 的 old 在抓取前返回（archived_html 为空），
+        # force 重抓后仍为 old 的行则归档本次拿到的 HTML。
         if archived_html:
             kwargs.setdefault("archive_payload", archived_html)
             kwargs.setdefault("archive_kind", article_archive.KIND_RAW_HTML)
@@ -3412,7 +3546,7 @@ def _process_project_entry(
 
     if delay > 0:
         time.sleep(delay)
-    fetched = fetch_article_html(url)
+    fetched = fetch_article_html(url, url_validator=article_validator)
     if not fetched:
         if content_required:
             return _save("error", error="抓取 HTML 失败（直接抓取和浏览器回退均失败）")
@@ -3429,6 +3563,7 @@ def _process_project_entry(
         publish_time_xpath=source.get("article_publish_time_xpath") or "",
         body_xpath=source.get("article_body_xpath") or "",
         body_mode=source.get("article_body_mode") or "",
+        url_validator=article_validator,
     )
     if result is None:
         if content_required:
@@ -3469,6 +3604,7 @@ def process_entry(
     # 内部复用）没有这一层，这里兜底为仓库默认时区，避免 get_timezone('')
     # 按运行环境本地时区生成墙钟、换算时又用别的时区。
     tz_name = source.get("timezone") or "Asia/Shanghai"
+    article_validator = _article_url_validator(source)
 
     if not force and should_skip_stored(conn, source_name, url, cutoff, tz_name):
         return "skip"
@@ -3536,7 +3672,7 @@ def process_entry(
         # 实测 3 篇文章之间的间隔只有 0.13s（配置 0.5s 未生效）。
         if delay > 0:
             time.sleep(delay)
-        fetched = fetch_article_html(url)
+        fetched = fetch_article_html(url, url_validator=article_validator)
         if not fetched:
             save_article(
                 conn,
@@ -3560,6 +3696,7 @@ def process_entry(
             publish_time_xpath=source.get("article_publish_time_xpath") or "",
             body_xpath=source.get("article_body_xpath") or "",
             body_mode=source.get("article_body_mode") or "",
+            url_validator=article_validator,
         )
         if result is None:
             save_article(
@@ -3679,6 +3816,7 @@ def process_entry(
             publish_time_raw=publish_raw_for_save,
             list_publish_time=list_publish_text,
             title_source=title_source,
+            author=clean_text(result.get("author")),
             content=clean_text(raw_content),
             raw_content=raw_content,
             body_html=str(result.get("body_html") or ""),
@@ -3754,6 +3892,7 @@ def run_source(
                 not isinstance(api_settings, dict)
                 and not isinstance(datastore_settings, dict)
                 and pagination["mode"] != "none"
+                and int(pagination["stop_after_known_pages"]) > 0
                 and not source.get("list_urls")
             )
         )

@@ -510,7 +510,8 @@ class ProjectApplicationTest(unittest.TestCase):
                 status = news_crawler.process_entry(
                     conn, _source(content_required=True), entry, cutoff, force=True
                 )
-            self.assertEqual(status, "no_content")
+            # force 只强制重抓，不改变窗口分类：过期行抓完仍应保持 old。
+            self.assertEqual(status, "old")
             fetch.assert_called_once()
         finally:
             conn.close()

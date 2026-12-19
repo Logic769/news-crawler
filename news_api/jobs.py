@@ -142,7 +142,8 @@ class JobManager:
             ).fetchone()
             if existing is not None:
                 conn.commit()
-                job = self.get(str(existing["id"]))
+                existing_id = str(existing["id"])
+                job = self.get(existing_id)
                 if job is not None:
                     return job
             pending = int(
@@ -183,15 +184,23 @@ class JobManager:
         future.add_done_callback(_forget)
 
     def _run(self, job_id: str) -> None:
-        with self._connection() as conn:
-            row = conn.execute("SELECT * FROM crawl_jobs WHERE id = ?", (job_id,)).fetchone()
-            if row is None or row["status"] != "queued":
-                return
-            claimed = conn.execute(
-                "UPDATE crawl_jobs SET status = ?, started_at = ? WHERE id = ? AND status = ?",
-                ("running", now_iso(), job_id, "queued"),
-            ).rowcount
-            conn.commit()
+        try:
+            with self._connection() as conn:
+                row = conn.execute("SELECT * FROM crawl_jobs WHERE id = ?", (job_id,)).fetchone()
+                if row is None or row["status"] != "queued":
+                    return
+                claimed = conn.execute(
+                    "UPDATE crawl_jobs SET status = ?, started_at = ? WHERE id = ? AND status = ?",
+                    ("running", now_iso(), job_id, "queued"),
+                ).rowcount
+                conn.commit()
+        except Exception as exc:  # 领取失败也要落 failed，否则行永久卡 queued
+            LOG.exception("任务 %s 领取失败", job_id)
+            try:
+                self._finish(job_id, "failed", error=f"作业领取失败: {exc}"[:2000])
+            except Exception:
+                LOG.exception("任务 %s 的领取失败状态写入失败", job_id)
+            return
         if not claimed:
             return
 
@@ -226,7 +235,7 @@ class JobManager:
         with self._connection() as conn:
             conn.execute(
                 "UPDATE crawl_jobs SET status = ?, result = ?, error = ?, finished_at = ? "
-                "WHERE id = ?",
+                "WHERE id = ? AND status IN ('queued', 'running')",
                 (
                     status,
                     json.dumps(result, ensure_ascii=False) if result is not None else None,

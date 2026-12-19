@@ -15,12 +15,15 @@ from __future__ import annotations
 import datetime as dt
 import errno
 import json
+import logging
 import os
 import shutil
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
 
+LOG = logging.getLogger(__name__)
 _WRITE_LOCK = threading.Lock()
 
 # Fields the admin console may edit.  Everything else stays byte-for-byte intact.
@@ -64,18 +67,35 @@ def _write(path: Path, data: dict[str, Any]) -> None:
         stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         shutil.copy2(path, backup_root / f"sources_local_{stamp}.json")
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    # 配置文件可能含 api.headers 凭据：mkstemp 以 0600 创建，再按原权限设置。
+    mode = (path.stat().st_mode & 0o777) if path.exists() else 0o600
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp = Path(tmp_name)
     try:
-        os.replace(tmp, path)
-    except OSError as exc:
-        # Docker 单文件 bind mount（./sources.local.json:/app/sources.local.json）
-        # 的挂载点本身不能被 rename 覆盖，Linux 返回 EBUSY。此时退回原地写：
-        # 上面已先落过备份，失败也不会让配置无迹可寻。
-        if exc.errno not in (errno.EBUSY, errno.EXDEV):
-            raise
-        path.write_text(text, encoding="utf-8")
-        tmp.unlink(missing_ok=True)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        try:
+            os.chmod(tmp, mode)
+        except OSError as exc:
+            LOG.warning("设置配置文件临时权限失败（%s）：%s", tmp, exc)
+        try:
+            os.replace(tmp, path)
+        except OSError as exc:
+            # Docker 单文件 bind mount（./sources.local.json:/app/sources.local.json）
+            # 的挂载点本身不能被 rename 覆盖，Linux 返回 EBUSY。此时退回原地写：
+            # 上面已先落过备份，失败也不会让配置无迹可寻。
+            if exc.errno not in (errno.EBUSY, errno.EXDEV):
+                raise
+            path.write_text(text, encoding="utf-8")
+            tmp.unlink(missing_ok=True)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _public(site: dict[str, Any]) -> dict[str, Any]:
@@ -108,16 +128,23 @@ def get_site(path: str | Path, name: str) -> dict[str, Any] | None:
     return None
 
 
-def create_site(path: str | Path, payload: dict[str, Any]) -> dict[str, Any]:
+def create_site(
+    path: str | Path, payload: dict[str, Any], *, admin_managed: bool = False
+) -> dict[str, Any]:
     with _WRITE_LOCK:
         data = _read(Path(path))
         name = str(payload.get("name") or "").strip()
         if not name:
             raise ValueError("站点 name 不能为空")
-        if any(str(site.get("name") or "") == name for site in data["sources"]):
+        if any(
+            isinstance(site, dict) and str(site.get("name") or "") == name
+            for site in data["sources"]
+        ):
             raise ValueError(f"站点已存在: {name}")
         site = {key: payload[key] for key in _EDITABLE if key in payload}
         site["name"] = name
+        if admin_managed:
+            site["_admin_managed"] = True
         site.setdefault("timezone", data.get("timezone") or "Asia/Shanghai")
         site.setdefault("enabled", True)
         data["sources"].append(site)
@@ -125,17 +152,30 @@ def create_site(path: str | Path, payload: dict[str, Any]) -> dict[str, Any]:
         return _public(site)
 
 
-def update_site(path: str | Path, name: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+def update_site(
+    path: str | Path,
+    name: str,
+    payload: dict[str, Any],
+    *,
+    admin_managed: bool = False,
+) -> dict[str, Any] | None:
     with _WRITE_LOCK:
         data = _read(Path(path))
         for index, site in enumerate(data["sources"]):
             if not isinstance(site, dict) or str(site.get("name") or "") != name:
                 continue
+            old_list_url = str(site.get("list_url") or "")
             for key in _EDITABLE:
                 if key == "name":
                     continue
                 if key in payload:
                     site[key] = payload[key]
+            if (
+                admin_managed
+                and "list_url" in payload
+                and str(payload.get("list_url") or "") != old_list_url
+            ):
+                site["_admin_managed"] = True
             data["sources"][index] = site
             _write(Path(path), data)
             return _public(site)

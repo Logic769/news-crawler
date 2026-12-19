@@ -40,6 +40,8 @@ _LABELED_DATE_RE = re.compile(
 _LABELED_STOP_WORDS = re.compile(
     r"(?:详见|附件|会议|举行|活动|报名|召开|地点|联系|电话)"
 )
+_MAX_LABELED_DATE_NODES = 50
+_MAX_LABELED_WINDOW_CHARS = 500
 
 
 class TimeExtractor:
@@ -351,12 +353,21 @@ class TimeExtractor:
 
     def _labeled_window(self, node) -> str:
         """取标签文本节点之后的有限窗口，不跨块级元素。"""
-        parts = [str(node)]
+        initial = str(node)[:_MAX_LABELED_WINDOW_CHARS]
+        parts = [initial]
+        total = len(initial)
         for text in self._iter_following_text(node):
-            parts.append(text)
+            if total >= _MAX_LABELED_WINDOW_CHARS:
+                break
+            remaining = _MAX_LABELED_WINDOW_CHARS - total
+            piece = text[:remaining] if len(text) > remaining else text
+            parts.append(piece)
+            total += len(piece)
             window = "".join(parts)
             if self._extract_date_value(window):
                 return window
+            if total >= _MAX_LABELED_WINDOW_CHARS:
+                break
         return "".join(parts)
 
     @staticmethod
@@ -391,10 +402,14 @@ class TimeExtractor:
         """
         # 发布时间优先于更新时间；只有没有发布时间时才用更新时间。
         for labels in (("发布时间", "发布日期", "发布于"), ("更新时间",)):
+            attempts = 0
             for node in self._text_nodes(element):
                 text = str(node)
                 if not any(label in text for label in labels):
                     continue
+                attempts += 1
+                if attempts > _MAX_LABELED_DATE_NODES:
+                    break
                 window = self._labeled_window(node)
                 for labeled in _LABELED_DATE_RE.finditer(window):
                     date_text = self._trim_labeled_text(labeled.group(1))

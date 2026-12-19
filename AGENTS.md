@@ -59,7 +59,7 @@ GNE 本身只负责“从 HTML 中抽取新闻信息”，不负责发起 HTTP �
 可选依赖（JS 渲染回退）：
 
 ```toml
-browser = ["playwright>=1.40"]
+browser = ["playwright>=1.48"]
 ```
 
 ---
@@ -225,7 +225,7 @@ result = extract_article("https://example.com/article.html", GeneralNewsExtracto
 | GET | `/v1/articles/{article_id}/archives` | 该文章的原文快照列表（kind/size_bytes/content_type/created_at/download_url） |
 | GET | `/v1/archives/{archive_id}` | 下载原始快照文件（gzip 解压后返回，带 `X-Archive-SHA256` 与 RFC 5987 的 `Content-Disposition`） |
 | GET | `/v1/sources` | 来源统计 |
-| GET/POST/PUT/DELETE | `/v1/admin/sites` | 站点配置 CRUD：写前备份到 `NEWS_BACKUP_DIR`；接口型源只能改分类/地区/时区/渲染/启停等非接口字段 |
+| GET/POST/PUT/DELETE | `/v1/admin/sites` | 站点配置 CRUD：写前备份到 `NEWS_BACKUP_DIR`；接口型源只能改分类/地区/时区/渲染/启停等非接口字段；`list_url` 写入前按 `NEWS_ALLOW_PRIVATE_URLS` 做 SSRF 校验，管理接口新增/修改的站点运行期不允许 DNS 解析到私网 |
 | GET | `/v1/stats` | 全局统计 |
 | POST | `/v1/jobs` | 提交 `crawl` 或 `extract` 异步作业，返回 202 |
 | GET | `/v1/jobs`、`/v1/jobs/{id}` | 作业列表与状态 |
@@ -321,7 +321,7 @@ result = extract_article("https://example.com/article.html", GeneralNewsExtracto
 
 未配置 `render: true` 时，列表页解析为空会自动用 Chrome 渲染一次，并基于渲染后的 DOM 重新解析与继续翻页。自动分页在页内按 URL 去重；`test` 命令输出页数与停止原因（`cutoff`/`known_pages`/`no_next`/`max_pages`/`empty`/`fetch_failed`/`done`）。实现入口：`collect_list_entries_detailed(source, *, cutoff=None, known_urls=None) -> dict`，返回 `items/pages/page_urls/stop_reason`；`collect_list_entries` 保留旧返回类型。
 
-自动分页会为列表页启用 SSRF 地址白名单：配置的 `list_url`/`list_urls` 是唯一可信目标，且要求 scheme + host + port 完全一致；其他目标必须是公网地址，并且只允许 http 80 / https 443 端口。指向配置主机其他端口的链接会被拒绝；同端口无法按路径区分，配置主机本身视为可信。带地址校验的列表页请求为直连（不读取 `HTTP(S)_PROXY`），文章详情页保持原有代理行为。浏览器回退时每个请求都会重新校验，但 Playwright 自行解析 DNS，无法像 HTTP 路径那样在连接层钉扎 IP，残余 DNS rebinding 风险需由出口网络策略兜底。
+自动分页会为列表页启用 SSRF 地址白名单：配置的 `list_url`/`list_urls` 是唯一可信目标，且要求 scheme + host + port 完全一致；其他目标必须是公网地址，并且只允许 http 80 / https 443 端口。指向配置主机其他端口的链接会被拒绝；同端口无法按路径区分，配置主机本身视为可信。带地址校验的列表页请求为直连（不读取 `HTTP(S)_PROXY`）；文章详情页同样校验 http(s) 与地址策略，无环境代理时保持连接层钉扎，配置了对应 scheme 代理时走代理（代理路径残余 DNS rebinding 风险由出口策略兜底）。管理接口录入的站点在运行期还会强制公网解析，防 DNS rebinding。浏览器回退时每个请求（含 WebSocket）都会重新校验，但 Playwright 自行解析 DNS，无法像 HTTP 路径那样在连接层钉扎 IP，残余 DNS rebinding 风险需由出口网络策略兜底。
 
 ### 接口型源
 
@@ -815,7 +815,7 @@ docker compose run --rm crawler test --config sources.local.json --limit 2
 
 ### 12.4 共享接口约定
 
-- `fetch_html(url, *, url_validator: Callable[[str], None] | None = None) -> str`：失败时抛出异常；请求带 `Accept-Encoding: gzip` 并解压，遇到 br 等无法解码的编码抛 `UnsupportedContentEncoding`；传入 `url_validator` 后每次 HTTP 重定向都会先用新 URL 调用它，抛异常即中断重定向；
+- `fetch_html(url, *, url_validator: Callable[[str], None] | None = None, pin_connection: bool = True) -> str`：失败时抛出异常；只接受 http/https；请求带 `Accept-Encoding: gzip` 并解压，遇到 br 等无法解码的编码抛 `UnsupportedContentEncoding`；传入 `url_validator` 时会先校验初始 URL，每次 HTTP 重定向也先用新 URL 调用它，抛异常即中断重定向；`pin_connection=False` 仅在环境配置了对应 scheme 代理时走代理（无代理仍钉扎连接 IP）；
 - `fetch_json(url: str, *, method: str = "GET", payload: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> Any`：接口型源专用 JSON 请求；`method` 决定请求方法（默认 GET），`payload` 非空时带 JSON body 并加 `Content-Type: application/json;charset=UTF-8`（两者独立，`method="GET"` 配 `payload` 会发出带 body 的 GET），复用 `fetch_html` 的 UA、总时限、解压体积上限与 `NEWS_INSECURE_SSL` 降级，响应编码与 `fetch_html` 共用 `_decode_bytes`；响应不是合法 JSON 时抛 `ValueError`；
 - `_api_settings(source: dict) -> dict[str, Any] | None`：把 `source["api"]` 归一成带默认值的配置，返回的 dict 带 `_API_NORMALIZED_FLAG`（幂等，`load_config` 与 `collect_list_entries_detailed` 各调一次不会重复告警）；`collect_list_entries_detailed` 检测到接口型源时直接返回 `_collect_api_entries(...)` 的结果（结构与 HTML 分页一致：`items`/`pages`/`page_urls`/`stop_reason`），不要用 `source.get("api")` 判断是否接口型；
 - `normalize_images(images, base_url) -> list[str]`：把 `//cdn/x.jpg` 等相对图片地址补全为绝对 URL，去重去空，并只保留 `http/https`（过滤 `data:`/`javascript:`/`ftp:`）；`/v1` 读取侧同样调用，历史行也会被归一化；
@@ -829,7 +829,7 @@ docker compose run --rm crawler test --config sources.local.json --limit 2
 - `content_is_too_short(content: str) -> bool`：True 表示正文短于 `MIN_CONTENT_LENGTH`（100 字）；
 - `ContentExtractor._resolve_body(selector: HtmlElement, body_xpath: str) -> HtmlElement`：按 `body_xpath` 选正文容器；属性/文本表达式（`//div/@id`、`//div/text()`）、XPath 执行异常、未命中、命中空容器都记 WARNING 并回退整页 `//body`，避免配置写错时整站每篇都记 `error`；
 - `load_source_xpaths(config_path: str) -> dict[str, str]`（`backfill_raw_content.py`）：读站点配置的 `article_body_xpath`，返回 `{站点名: xpath}`；配置缺失/损坏返回空字典（按 GNE 默认抽取），由 `backfill(..., source_xpaths=...)` 逐条透传；
-- `extract_article(url, extractor, *, allow_browser: bool = True, url_validator=None, title_xpath: str = "", publish_time_xpath: str = "", body_xpath: str = "") -> dict | None`：单 URL 完整流程；`allow_browser=False` 时禁用浏览器渲染回退（API 的 extract 默认如此）；`title_xpath`/`publish_time_xpath`/`body_xpath` 透传给 GNE 抽取（crawler 与 API extract 作业共用）；`body_xpath` 未命中时 GNE 回退整页 `//body`；
+- `extract_article(url, extractor, *, allow_browser: bool = True, url_validator=None, pin_connection: bool = True, title_xpath: str = "", publish_time_xpath: str = "", body_xpath: str = "", body_mode: str = "") -> dict | None`：单 URL 完整流程；`allow_browser=False` 时禁用浏览器渲染回退（API 的 extract 默认如此）；`title_xpath`/`publish_time_xpath`/`body_xpath`/`body_mode` 透传给 GNE 抽取（crawler 与 API extract 作业共用）；`body_xpath` 未命中时 GNE 回退整页 `//body`；
 - `TitleExtractor.extract_with_source(element, title_xpath: str = "") -> tuple[str, str]`：返回 `(title, title_source)`，`title_source` 为 `article_title_xpath`（配置的 XPath 实际命中）或 `gne_default`；回退链为 `htag_and_title` → `og:title` → JSON-LD → `extract_by_title` → `extract_by_htag`，其中取到 `extract_by_title` 且结果被 `_looks_like_site_name` 判为站点名时，先试 `extract_by_sole_heading`（页面唯一、8–200 字、自身不像站点名的 `h1`），命中才覆盖，否则保持站点名——`display:none` 等不可见节点与 `<template>`/`<noscript>` 内的模板 `h1` 不计入唯一性；多 `h1` 页面宁可不猜（`tests/shanxi` 的单 `h1` 含“网站”被 `_looks_like_site_name` 拒、`tests/mingridapan` 的单 `h1` 是 62 字含 ` - ` 的 SEO 串，两个样本都是单 h1 且根本没进入这条兜底路径）；
 - `TimeExtractor.extract_with_source(element, publish_time_xpath: str = "") -> tuple[str, str]`：返回 `(publish_time, source)`，`source` 为 `xpath`/`labeled_text`/`meta`/`json_ld`/`time_tag`/`text` 等内部来源；
 - `publish_source_for(raw: str) -> str`：把 GNE 内部来源映射为落库值 `xpath`/`labeled_text`/`meta`/`text`/`video_meta`/`detail`/`list`，未知值记 `detail`；
