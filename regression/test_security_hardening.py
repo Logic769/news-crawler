@@ -53,6 +53,83 @@ class SchemeAndValidatorTest(unittest.TestCase):
         )
         self.assertIsNone(result)
 
+    def test_netguard_rejects_invalid_port(self) -> None:
+        from gne.netguard import UnsafeUrlError, ensure_url_allowed
+
+        for bad in ("https://8.8.8.8:abc/", "https://8.8.8.8:0/"):
+            with self.subTest(url=bad), self.assertRaises(UnsafeUrlError):
+                ensure_url_allowed(bad)
+        ensure_url_allowed("https://8.8.8.8/")
+
+    def test_api_url_validator_does_not_trust_base_url(self) -> None:
+        validator = news_crawler._api_url_validator(
+            {"url": "https://8.8.8.8/api/list", "base_url": "http://10.0.0.5"}
+        )
+        validator("https://8.8.8.8/api/list")
+        with self.assertRaises(ValueError):
+            validator("http://10.0.0.5/internal")
+
+    def test_api_item_url_template_quotes_id(self) -> None:
+        settings = news_crawler._api_settings(
+            {
+                "name": "s",
+                "api": {
+                    "items_path": "data",
+                    "url_field": "",
+                    "url_template": "https://example.com/detail/{id}",
+                    "id_field": "id",
+                },
+            }
+        )
+        assert settings is not None
+        entry = news_crawler._api_item_to_entry(
+            {"id": "a/b?c", "name": "T"}, settings, {"name": "s"}, "Asia/Shanghai"
+        )
+        assert entry is not None
+        self.assertEqual(entry["url"], "https://example.com/detail/a%2Fb%3Fc")
+
+    def test_api_detail_strips_sensitive_headers_across_origin(self) -> None:
+        settings = news_crawler._api_settings(
+            {
+                "name": "s",
+                "api": {
+                    "url": "https://api.example.com/list",
+                    "items_path": "data",
+                    "detail_url": "https://detail.example.com/api/detail/{id}",
+                    "headers": {
+                        "Authorization": "Bearer secret",
+                        "Cookie": "sid=1",
+                        "X-Trace": "ok",
+                    },
+                },
+            }
+        )
+        assert settings is not None
+        entry = {"title": "T", "url": "https://example.com/p", "content": "", "images": []}
+        with mock.patch(
+            "url_extract.fetch_json", return_value={"content": "<p>详情正文</p>"}
+        ) as fetch:
+            news_crawler._api_fill_detail(entry, {"id": "a/b?c"}, settings, lambda _url: None)
+        self.assertEqual(
+            fetch.call_args.args[0],
+            "https://detail.example.com/api/detail/a%2Fb%3Fc",
+        )
+        self.assertEqual(fetch.call_args.kwargs["headers"], {"X-Trace": "ok"})
+        self.assertEqual(entry["content"], "详情正文")
+
+    def test_find_next_page_skips_malformed_href_candidate(self) -> None:
+        html = (
+            '<a id="next" href="https://[invalid/path" '
+            "onclick=\"location.href='page2.html'\">下一页</a>"
+        )
+        result = news_crawler._find_next_page_url(
+            html,
+            "https://example.com/news/index.html",
+            {"name": "x"},
+            {"next_url_xpath": "//a[@id='next']"},
+        )
+        self.assertEqual(result, "https://example.com/news/page2.html")
+
     def test_websocket_validation_url_maps_scheme(self) -> None:
         self.assertEqual(
             url_extract._websocket_validation_url("wss://example.com/ws?q=1"),
@@ -137,9 +214,20 @@ class SchemeAndValidatorTest(unittest.TestCase):
             mock.patch.object(
                 url_extract.urllib.request, "getproxies", return_value={"https": "http://proxy:1"}
             ),
-            mock.patch.object(url_extract.urllib.request, "proxy_bypass", return_value=False),
+            mock.patch.object(url_extract.urllib.request, "proxy_bypass", return_value=False) as bypass,
         ):
             self.assertTrue(url_extract._uses_environment_proxy("https://example.com/a"))
+        bypass.assert_called_with("example.com")
+        with (
+            mock.patch.object(
+                url_extract.urllib.request, "getproxies", return_value={"https": "http://proxy:1"}
+            ),
+            mock.patch.object(url_extract.urllib.request, "proxy_bypass", return_value=False) as bypass,
+        ):
+            self.assertTrue(
+                url_extract._uses_environment_proxy("https://example.com:8443/a")
+            )
+        bypass.assert_called_with("example.com:8443")
 
     def test_fetch_json_rejects_file_url(self) -> None:
         with self.assertRaises(ValueError):
@@ -201,6 +289,34 @@ class SchemeAndValidatorTest(unittest.TestCase):
             validate_connection("admin.example", "10.1.2.3", 80, "http")
         validate_connection("admin.example", "8.8.8.8", 80, "http")
 
+    def test_admin_managed_list_url_is_strict_without_affecting_manual_list_urls(self) -> None:
+        source = {
+            "name": "x",
+            "list_url": "http://admin.example/list/",
+            "list_urls": ["http://10.0.0.5/manual"],
+            "item_xpath": "//li",
+            "_admin_managed_list_url": "http://admin.example/list/",
+        }
+        for factory in (
+            news_crawler._pagination_url_validator,
+            news_crawler._article_url_validator,
+        ):
+            validator = factory(source)
+            validator("http://10.0.0.5/manual")
+            validate_connection = validator.validate_connection  # type: ignore[attr-defined]
+            validate_connection("10.0.0.5", "10.0.0.5", 80, "http")
+            validate_connection("admin.example", "8.8.8.8", 80, "http")
+            with self.assertRaises(ValueError):
+                validate_connection("admin.example", "10.1.2.3", 80, "http")
+            with mock.patch.object(
+                news_crawler.socket,
+                "getaddrinfo",
+                return_value=[(0, 0, 0, "", ("10.1.2.3", 0))],
+            ):
+                with self.assertRaises(ValueError):
+                    validator("http://admin.example/list/")
+                validator("http://10.0.0.5/manual")
+
 
 class DateFormatTest(unittest.TestCase):
     def test_yearless_date_format_is_not_1900(self) -> None:
@@ -221,6 +337,11 @@ class DateFormatTest(unittest.TestCase):
         parsed = news_crawler.parse_deadline_after("2月29日", None, reference, "Asia/Shanghai")
         assert parsed is not None
         self.assertEqual((parsed.year, parsed.month, parsed.day), (2032, 2, 29))
+
+    def test_iso_week_year_format_is_treated_as_explicit_year(self) -> None:
+        parsed = news_crawler.parse_datetime("2020-W01-1", "%G-W%V-%u", "Asia/Shanghai")
+        assert parsed is not None
+        self.assertEqual((parsed.year, parsed.month, parsed.day), (2019, 12, 30))
 
 
 class SanitizerAndExtractorTest(unittest.TestCase):
@@ -303,6 +424,11 @@ class AdminConfigValidationTest(unittest.TestCase):
         with self.assertRaises(HTTPException):
             _validate_admin_list_url("http://127.0.0.1/", settings)
         _validate_admin_list_url("https://8.8.8.8/", settings)
+        for bad in ("https://8.8.8.8:abc/", "https://8.8.8.8:0/"):
+            with self.subTest(url=bad), self.assertRaises(HTTPException) as ctx:
+                _validate_admin_list_url(bad, settings)
+            self.assertEqual(ctx.exception.status_code, 400)
+        _validate_admin_list_url("https://8.8.8.8:8443/", settings)
 
     def test_dockerignore_blocks_local_secret_files(self) -> None:
         lines = (Path(__file__).resolve().parents[1] / ".dockerignore").read_text(encoding="utf-8").splitlines()
@@ -353,6 +479,7 @@ class PublishedAtUtcTest(unittest.TestCase):
                 default_tz="UTC",
             )
             self.assertEqual(data[0]["published_at_utc"], "2026-11-04T16:00:00Z")
+            self.assertEqual(data[0]["published_at"], "2026-11-04T16:00:00+00:00")
 
 
 if __name__ == "__main__":

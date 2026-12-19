@@ -27,7 +27,7 @@ import urllib.error
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import lxml.html
@@ -408,7 +408,7 @@ def parse_datetime(
         return now - dt.timedelta(days=2)
 
     if date_format:
-        fmt_has_year = "%Y" in date_format or "%y" in date_format
+        fmt_has_year = "%Y" in date_format or "%y" in date_format or "%G" in date_format
         parsed = None
         try:
             parsed = dt.datetime.strptime(text, date_format)
@@ -1520,6 +1520,15 @@ def xpath_href(node, xpath: str | None) -> str:
     return ""
 
 
+def _count_list_nodes(html: str, source: dict) -> int:
+    try:
+        doc = lxml.html.fromstring(html)
+        nodes = doc.xpath(source["item_xpath"])
+    except Exception:  # noqa: BLE001 - 与 parse_list_items 相同的容错口径
+        return 0
+    return len(nodes) if isinstance(nodes, list) else 0
+
+
 def parse_list_items(html: str, source: dict, base_url: str) -> list[dict]:
     doc = lxml.html.fromstring(html)
     try:
@@ -1692,6 +1701,11 @@ def _origin_prefix(value: str) -> str:
 _TRUSTED_ENDPOINT_RETRY_SECONDS = 60.0
 
 
+def _admin_managed_list_url(source: dict) -> list[Any]:
+    raw = source.get("_admin_managed_list_url")
+    return [raw] if raw else []
+
+
 def _pagination_url_validator(source: dict) -> Callable[[str], None]:
     """Build an SSRF guard for a site's list pages and browser subrequests."""
     configured: list[Any] = list(source.get("list_urls") or [])
@@ -1701,7 +1715,9 @@ def _pagination_url_validator(source: dict) -> Callable[[str], None]:
     if isinstance(datastore, dict) and datastore.get("url"):
         configured.append(datastore["url"])
     return _trusted_url_validator(
-        configured, require_public_for_trusted=bool(source.get("_admin_managed"))
+        configured,
+        require_public_for_trusted=bool(source.get("_admin_managed")),
+        require_public_for_urls=_admin_managed_list_url(source),
     )
 
 
@@ -1720,27 +1736,31 @@ def _article_url_validator(source: dict) -> Callable[[str], None]:
                 if block.get(field):
                     configured.append(block[field])
     return _trusted_url_validator(
-        configured, require_public_for_trusted=bool(source.get("_admin_managed"))
+        configured,
+        require_public_for_trusted=bool(source.get("_admin_managed")),
+        require_public_for_urls=_admin_managed_list_url(source),
     )
 
 
 def _api_url_validator(settings: dict[str, Any]) -> Callable[[str], None]:
-    """接口型源的重定向目标校验，以配置的 api.url 为可信锚点。
+    """列表请求只信任显式配置的 api.url，不继承文章链接配置的源站。"""
+    return _trusted_url_validator([str(settings.get("url") or "")])
 
-    接口型源没有 list_url，不能复用 _pagination_url_validator；但 api.url
-    同样是配置里写死的可信目标，用它承接受同一套策略：只有该 origin 允许
-    内网地址，其余目标必须是公网 http 80 / https 443。detail_url 是显式
-    配置的详情目标，也加入同一锚点集合。
-    """
+
+def _api_detail_url_validator(settings: dict[str, Any]) -> Callable[[str], None]:
+    """详情请求只信任 api.url 与显式 detail_url 的源站。"""
     configured: list[Any] = []
-    for field in ("url", "detail_url", "base_url", "url_template"):
+    for field in ("url", "detail_url"):
         if settings.get(field):
             configured.append(str(settings[field]))
     return _trusted_url_validator(configured)
 
 
 def _trusted_url_validator(
-    configured: list[Any], *, require_public_for_trusted: bool = False
+    configured: list[Any],
+    *,
+    require_public_for_trusted: bool = False,
+    require_public_for_urls: list[Any] | None = None,
 ) -> Callable[[str], None]:
     """Build an SSRF guard anchored on the given configured URLs.
 
@@ -1751,7 +1771,14 @@ def _trusted_url_validator(
     的可信主机 IP 只在与该主机的配置端口组合时放行，不构成独立的 URL 白名单。
     require_public_for_trusted=True 用于管理接口录入的站点：即使 origin 命中
     可信集合，也要求当前解析 IP 为公网，避免校验后 DNS rebinding 到内网。
+    require_public_for_urls 用于管理台只改过 list_url、但同一站点还保留手工
+    list_urls 的情况：仅这些 URL 的 origin 强制公网解析，手工地址保持原有信任。
     """
+    strict_origins: set[tuple[str, str, int]] = set()
+    for raw in require_public_for_urls or ():
+        origin = _url_origin(str(raw))
+        if origin is not None:
+            strict_origins.add(origin)
     trusted_origins: set[tuple[str, str, int]] = set()
     trusted_ports: dict[str, set[int]] = {}
     for raw in configured:
@@ -1760,6 +1787,10 @@ def _trusted_url_validator(
             continue
         _scheme, host, port = origin
         trusted_origins.add(origin)
+        if require_public_for_trusted or origin in strict_origins:
+            # 公网强制 origin 不能进入兼容端点表：DNS rebinding 到私网时
+            # 不能让「IP 字面量命中可信端点」的旧兼容路径放行。
+            continue
         trusted_ports.setdefault(host, set()).add(port)
 
     trusted_endpoints: set[tuple[str, int]] = set()
@@ -1821,8 +1852,9 @@ def _trusted_url_validator(
             port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
         except ValueError as exc:
             raise UnsafeUrlError(f"URL 端口不合法: {exc}") from exc
-        if (scheme, host, port) in trusted_origins:
-            if not require_public_for_trusted:
+        origin = (scheme, host, port)
+        if origin in trusted_origins:
+            if not require_public_for_trusted and origin not in strict_origins:
                 return
             ensure_url_allowed(target, allow_private=False)
             return
@@ -1851,8 +1883,12 @@ def _trusted_url_validator(
     def _validate_connection(host: str, ip: str, port: int, scheme: str) -> None:
         """连接层按原始 hostname 判定可信 origin，防 DNS rebinding 到可信 IP。"""
         host_key = host.lower().strip("[]")
-        trusted = (scheme.lower(), host_key, port) in trusted_origins
-        if trusted and not require_public_for_trusted:
+        origin = (scheme.lower(), host_key, port)
+        trusted = origin in trusted_origins
+        requires_public = trusted and (
+            require_public_for_trusted or origin in strict_origins
+        )
+        if trusted and not requires_public:
             return
         try:
             address = ipaddress.ip_address(ip)
@@ -2113,6 +2149,16 @@ def _onclick_target(value: str) -> str:
 
 def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[str, Any]) -> str:
     doc = lxml.html.fromstring(html)
+
+    def _first_resolved(targets: list[str]) -> str:
+        for target in targets:
+            if not target:
+                continue
+            joined = _safe_join_url(page_url, target)
+            if joined:
+                return joined
+        return ""
+
     next_xpath = str(settings["next_url_xpath"] or "")
     if next_xpath:
         try:
@@ -2125,28 +2171,26 @@ def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[s
         for value in values:
             if isinstance(value, str):
                 text = value.strip()
-                onclick_target = _onclick_target(text)
-                if onclick_target:
-                    return _safe_join_url(page_url, onclick_target)
                 href = _usable_href(text)
+                targets = [_onclick_target(text)]
                 if href and any(token in href for token in ("/", "?", ".html")):
-                    return _safe_join_url(page_url, href)
+                    targets.append(href)
+                resolved = _first_resolved(targets)
+                if resolved:
+                    return resolved
                 continue
             if not isinstance(getattr(value, "tag", None), str):
                 continue
-            href = _usable_href(value.get("href"))
-            if href:
-                return _safe_join_url(page_url, href)
-            onclick_target = _onclick_target(str(value.get("onclick") or ""))
-            if onclick_target:
-                return _safe_join_url(page_url, onclick_target)
             text = clean_text(value.text_content())
-            onclick_target = _onclick_target(text)
-            if onclick_target:
-                return _safe_join_url(page_url, onclick_target)
-            href = _usable_href(text)
-            if href and any(token in href for token in ("/", "?", ".html")):
-                return _safe_join_url(page_url, href)
+            text_href = _usable_href(text)
+            targets = [_usable_href(value.get("href"))]
+            targets.append(_onclick_target(str(value.get("onclick") or "")))
+            targets.append(_onclick_target(text))
+            if text_href and any(token in text_href for token in ("/", "?", ".html")):
+                targets.append(text_href)
+            resolved = _first_resolved(targets)
+            if resolved:
+                return resolved
 
     for anchor in doc.xpath("//a"):
         rel = str(anchor.get("rel") or "").lower()
@@ -2156,12 +2200,14 @@ def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[s
             token in lower_text for token in ("下一页", "下页", "后一页", "next")
         ):
             continue
-        href = _usable_href(anchor.get("href"))
-        if href:
-            return _safe_join_url(page_url, href)
-        onclick_target = _onclick_target(str(anchor.get("onclick") or ""))
-        if onclick_target:
-            return _safe_join_url(page_url, onclick_target)
+        resolved = _first_resolved(
+            [
+                _usable_href(anchor.get("href")),
+                _onclick_target(str(anchor.get("onclick") or "")),
+            ]
+        )
+        if resolved:
+            return resolved
     return ""
 
 
@@ -2214,8 +2260,23 @@ def _api_fill_detail(
             entry.get("title"),
         )
         return
-    url = settings["detail_url"].replace("{id}", item_id)
-    from url_extract import fetch_json
+    url = settings["detail_url"].replace("{id}", quote(item_id, safe=""))
+    from url_extract import _is_sensitive_redirect_header, fetch_json
+
+    request_headers = dict(settings.get("headers") or {})
+    api_origin = _url_origin(str(settings.get("url") or ""))
+    detail_origin = _url_origin(url)
+    if api_origin is None or detail_origin is None or api_origin != detail_origin:
+        filtered_headers = {
+            name: value
+            for name, value in request_headers.items()
+            if not _is_sensitive_redirect_header(name)
+        }
+        if len(filtered_headers) != len(request_headers):
+            LOG.warning(
+                "站点接口详情与列表接口不同源，已移除敏感请求头：%s", url
+            )
+        request_headers = filtered_headers
 
     payload = settings["detail_payload"] if settings["detail_method"] == "POST" else None
     try:
@@ -2223,7 +2284,7 @@ def _api_fill_detail(
             url,
             method=settings["detail_method"],
             payload=payload,
-            headers=settings["headers"],
+            headers=request_headers,
             url_validator=url_validator,
             legacy_renegotiation=settings["legacy_ssl"],
             form_payload=settings["payload_format"] == "form",
@@ -2276,7 +2337,7 @@ def _api_item_to_entry(
                 title,
             )
             return None
-        raw_url = settings["url_template"].replace("{id}", item_id)
+        raw_url = settings["url_template"].replace("{id}", quote(item_id, safe=""))
     if not title and not raw_url:
         return None
     if not raw_url:
@@ -2454,12 +2515,14 @@ def _collect_datastore_entries(
     all_items.extend(first_items)
     seen_urls.update(item["url"] for item in first_items)
 
-    max_pages = int(settings["max_pages"])
-    if max_pages <= 0:
-        max_pages = (
-            (total + page_size - 1) // page_size if total is not None else 50
-        )
-    max_pages = max(1, min(max_pages, 500))
+    configured_max_pages = int(settings["max_pages"])
+
+    def _effective_max_pages() -> int:
+        if configured_max_pages > 0:
+            return max(1, min(configured_max_pages, 500))
+        if total is not None:
+            return max(1, min((total + page_size - 1) // page_size, 500))
+        return 50
 
     def _has_older_page(items: list[dict]) -> bool:
         parsed_dates = [item["parsed"] for item in items if item.get("parsed")]
@@ -2479,6 +2542,11 @@ def _collect_datastore_entries(
             if all(item["url"] in known_urls for item in first_items)
             else 0
         )
+    first_page_complete = (
+        len(first_records) >= total
+        if total is not None
+        else len(first_records) < page_size
+    )
     if (
         settings["stop_after_known_pages"] > 0
         and known_streak >= settings["stop_after_known_pages"]
@@ -2486,8 +2554,11 @@ def _collect_datastore_entries(
         stop_reason = "known_pages"
     elif _has_older_page(first_items):
         stop_reason = "cutoff"
+    elif first_page_complete:
+        stop_reason = "done"
     else:
-        for page in range(2, max_pages + 1):
+        page = 2
+        while page <= _effective_max_pages():
             if delay > 0:
                 time.sleep(delay)
             start = (page - 1) * page_size + 1
@@ -2545,6 +2616,7 @@ def _collect_datastore_entries(
             if len(records) < page_size:
                 stop_reason = "done"
                 break
+            page += 1
         else:
             stop_reason = "max_pages"
 
@@ -2580,6 +2652,7 @@ def _collect_api_entries(
     from url_extract import fetch_json
 
     api_validator = _api_url_validator(settings)
+    detail_validator = _api_detail_url_validator(settings)
     tz_name = source.get("timezone") or "Asia/Shanghai"
     is_project = source.get("listing_type") == "project_application"
     delay = float(source.get("delay", 0) or 0)
@@ -2629,6 +2702,7 @@ def _collect_api_entries(
                 )
                 stop_reason = "empty"
                 break
+            page_raw_count = _count_list_nodes(html_fragment, source)
             raw_items = parse_list_items(html_fragment, source, settings["base_url"])
         else:
             raw_items = data if settings.get("root_array") else _dig(data, settings["items_path"])
@@ -2643,6 +2717,7 @@ def _collect_api_entries(
                 )
                 stop_reason = "empty"
                 break
+            page_raw_count = len(raw_items)
         if total is None and settings["total_path"]:
             raw_total = _dig(data, settings["total_path"])
             try:
@@ -2672,7 +2747,7 @@ def _collect_api_entries(
                 continue
             seen_urls.add(entry["url"])
             if settings["detail_url"] and not entry.get("content"):
-                _api_fill_detail(entry, item, settings, api_validator, delay=delay)
+                _api_fill_detail(entry, item, settings, detail_validator, delay=delay)
             fresh_items.append(entry)
         if not page_items or not fresh_items:
             stop_reason = "empty"
@@ -2704,8 +2779,9 @@ def _collect_api_entries(
         if total is not None and pages * settings["page_size"] >= total:
             stop_reason = "done"
             break
-        if len(raw_items) < settings["page_size"]:
-            # 不足一页即最后一页，省掉一次必然为空的请求。
+        if page_raw_count < settings["page_size"]:
+            # 不足一页即最后一页，省掉一次必然为空的请求；HTML 片段按过滤前
+            # 的匹配节点数判断，避免个别无效条目把整页误判为末页。
             stop_reason = "done"
             break
     else:

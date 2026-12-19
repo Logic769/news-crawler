@@ -470,6 +470,55 @@ class ApiCollectTest(unittest.TestCase):
         self.assertIn("https://example.com/api/detail?id=0", calls)
         self.assertEqual(result["items"][0]["content"], "详情段落")
 
+    def test_detail_request_uses_detail_scoped_validator(self) -> None:
+        source = _api_source(
+            page_size=5,
+            detail_url="https://1.1.1.1:8443/api/detail/{id}",
+            detail_method="GET",
+            detail_content_field="content",
+            detail_content_is_html=False,
+        )
+        source["api"]["url"] = "https://8.8.8.8/api/list"
+        calls: list[tuple[str, object]] = []
+
+        def fake_fetch(
+            url,
+            *,
+            method="GET",
+            payload=None,
+            headers=None,
+            url_validator=None,
+            legacy_renegotiation=False,
+            form_payload=False,
+        ):
+            calls.append((url, url_validator))
+            if "/detail/" in url:
+                return {"content": "详情正文"}
+            return _page(_item(1, body=""))
+
+        with (
+            mock.patch("url_extract.fetch_json", side_effect=fake_fetch),
+            mock.patch.object(
+                news_crawler.socket,
+                "getaddrinfo",
+                side_effect=OSError("dns blocked in test"),
+            ),
+        ):
+            result = news_crawler.collect_list_entries_detailed(source, cutoff=CUTOFF)
+
+        self.assertEqual(result["items"][0]["content"], "详情正文")
+        self.assertEqual(len(calls), 2)
+        list_url, list_validator = calls[0]
+        detail_url, detail_validator = calls[1]
+        self.assertNotEqual(list_validator, detail_validator)
+        assert callable(list_validator) and callable(detail_validator)
+        list_validator(list_url)
+        detail_validator(detail_url)
+        with self.assertRaises(ValueError):
+            list_validator("https://1.1.1.1:8443/api/detail/1")
+        with self.assertRaises(ValueError):
+            detail_validator("http://10.0.0.5/internal")
+
     def test_detail_url_fills_body_when_list_item_has_no_content(self) -> None:
         source = _api_source(
             page_size=5,
@@ -1046,6 +1095,25 @@ class ApiHtmlFragmentTest(unittest.TestCase):
             datetime(2026, 11, 10, tzinfo=ZoneInfo("Asia/Shanghai")),
         )
         self.assertEqual(result["stop_reason"], "done")
+
+    def test_html_path_counts_nodes_before_filtering_for_last_page(self) -> None:
+        fragment = (
+            "<div><li><a href='file:///etc/passwd' title='坏'>坏</a><span>2026-11-10</span></li>"
+            "<li><a href='/p/2.html' title='政策二'>政策二</a><span>2026-11-11</span></li></div>"
+        )
+        second = (
+            "<div><li><a href='/p/3.html' title='政策三'>政策三</a>"
+            "<span>2026-11-12</span></li></div>"
+        )
+        result, calls = self._collect(
+            self._source(),
+            [{"data": {"html": fragment}}, {"data": {"html": second}}],
+            cutoff=CUTOFF,
+        )
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["stop_reason"], "done")
+        self.assertEqual([item["title"] for item in result["items"]], ["政策二", "政策三"])
 
     def test_empty_html_fragment_stops(self) -> None:
         result, calls = self._collect(self._source(), [{"data": {"html": ""}}])

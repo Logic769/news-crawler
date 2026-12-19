@@ -72,6 +72,15 @@ class TimeExtractorTest(unittest.TestCase):
         self.assertEqual(value, "2026-11-05")
         self.assertEqual(source, "labeled_text")
 
+    def test_labeled_date_after_long_prefix_in_same_node(self) -> None:
+        html = (
+            "<html><head><meta property='article:published_time' content='2020-01-01'>"
+            "</head><body><p>" + "正" * 500 + "发布时间：2026-11-11</p></body></html>"
+        )
+        value, source = TimeExtractor().extract_with_source(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
+        self.assertEqual(source, "labeled_text")
+
     def test_script_between_label_and_date_is_skipped(self) -> None:
         html = (
             "<html><body><div>发布时间：<script>var pub='2020-01-01';</script>"

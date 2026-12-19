@@ -72,6 +72,64 @@ class EoBotCookieTests(unittest.TestCase):
         self.assertIn("REAL PAGE", text)
         self.assertNotIn("EO_Bot_Ssid", text)
 
+    def test_fetch_html_retries_final_url_after_redirect(self) -> None:
+        from urllib.parse import urlsplit
+
+        seen: list[tuple[str, bool]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                has_cookie = "__tst_status=2763363374#" in (
+                    self.headers.get("Cookie") or ""
+                )
+                seen.append((self.path, has_cookie))
+                if self.path == "/start":
+                    if has_cookie:
+                        body = b"cookie must not be sent back to start"
+                        self.send_response(HTTPStatus.BAD_REQUEST)
+                    else:
+                        self.send_response(HTTPStatus.FOUND)
+                        self.send_header("Location", "/challenge")
+                        self.end_headers()
+                        return
+                elif has_cookie:
+                    body = b"<html><body>REAL PAGE</body></html>"
+                    self.send_response(HTTPStatus.OK)
+                else:
+                    body = CHALLENGE.encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                return
+
+        validated: list[str] = []
+
+        def validator(target: str) -> None:
+            validated.append(target)
+
+        with socketserver.TCPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_address[1]}"
+                text = fetch_html(origin + "/start", url_validator=validator)
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)
+        self.assertIn("REAL PAGE", text)
+        self.assertNotIn("EO_Bot_Ssid", text)
+        self.assertEqual(
+            seen,
+            [("/start", False), ("/challenge", False), ("/challenge", True)],
+        )
+        # 重试前显式校验最终地址，且重定向处理器也校验了同一目标。
+        self.assertEqual(validated.count(origin + "/challenge"), 2)
+        self.assertFalse(any(urlsplit(target).path == "/start" for target in validated[1:]))
+
 
 if __name__ == "__main__":
     unittest.main()

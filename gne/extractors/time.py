@@ -351,9 +351,10 @@ class TimeExtractor:
                 yield str(tail)
             current = current.getparent()
 
-    def _labeled_window(self, node) -> str:
+    def _labeled_window(self, node, start: int = 0) -> str:
         """取标签文本节点之后的有限窗口，不跨块级元素。"""
-        initial = str(node)[:_MAX_LABELED_WINDOW_CHARS]
+        raw = str(node)
+        initial = raw[start : start + _MAX_LABELED_WINDOW_CHARS]
         parts = [initial]
         total = len(initial)
         for text in self._iter_following_text(node):
@@ -410,7 +411,8 @@ class TimeExtractor:
                 attempts += 1
                 if attempts > _MAX_LABELED_DATE_NODES:
                     break
-                window = self._labeled_window(node)
+                label_index = min(text.find(label) for label in labels if label in text)
+                window = self._labeled_window(node, label_index)
                 for labeled in _LABELED_DATE_RE.finditer(window):
                     date_text = self._trim_labeled_text(labeled.group(1))
                     result = self._extract_date_value(date_text)

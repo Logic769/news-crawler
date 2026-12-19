@@ -170,9 +170,11 @@ def _require_http_url(url: str) -> None:
 def _uses_environment_proxy(url: str) -> bool:
     """Whether urllib would route this URL through an environment/system proxy."""
     try:
-        parts = urlsplit(url)
-        scheme = parts.scheme.lower()
-        host = parts.hostname or ""
+        # 与 ProxyHandler.proxy_open 使用同一个 req.host（含显式端口、已 unquote）
+        # 判断 NO_PROXY/代理豁免，避免两边结论不同导致直连绕过 pinned 校验。
+        request = urllib.request.Request(url)
+        scheme = request.type.lower()
+        hostport = request.host
     except ValueError:
         return False
     try:
@@ -182,7 +184,7 @@ def _uses_environment_proxy(url: str) -> bool:
     if not isinstance(proxies, dict) or not proxies.get(scheme):
         return False
     try:
-        return not urllib.request.proxy_bypass(host)
+        return not urllib.request.proxy_bypass(hostport)
     except Exception:  # noqa: BLE001
         return True
 
@@ -1181,8 +1183,10 @@ def fetch_html(
     pin_connection = pin_connection or not _uses_environment_proxy(url)
 
     def _fetch(
-        context: ssl.SSLContext, extra_headers: dict[str, str] | None = None
-    ) -> tuple[bytes, str | None]:
+        context: ssl.SSLContext,
+        extra_headers: dict[str, str] | None = None,
+        target_url: str = url,
+    ) -> tuple[bytes, str | None, str]:
         handlers: list[urllib.request.BaseHandler] = []
         if url_validator is not None and pin_connection:
             # 重定向目标先按 URL 策略校验（域名层），连接时再按真实解析出的
@@ -1202,13 +1206,15 @@ def fetch_html(
             handlers.append(urllib.request.HTTPSHandler(context=context))
         opener = urllib.request.build_opener(*handlers)
         _strip_non_http_handlers(opener)
-        req = urllib.request.Request(url, headers={**HEADERS, **(extra_headers or {})})
+        req = urllib.request.Request(
+            target_url, headers={**HEADERS, **(extra_headers or {})}
+        )
         # 总预算从建立连接前开始计时，连接、等待响应头、读取正文共用同一截止时间。
         deadline = time.monotonic() + MAX_FETCH_TOTAL_SECONDS
         open_timeout = min(PER_OP_TIMEOUT, deadline - time.monotonic())
         if open_timeout <= 0:
             raise TimeoutError(
-                f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{url}"
+                f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{target_url}"
             )
         with opener.open(req, timeout=open_timeout) as resp:
             # 分块读取，边读边查总墙钟预算：单次 socket 超时挡不住慢速滴流，
@@ -1219,7 +1225,7 @@ def fetch_html(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(
-                    f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{url}"
+                    f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{target_url}"
                 )
             if sock is not None:
                 try:
@@ -1232,7 +1238,7 @@ def fetch_html(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(
-                        f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{url}"
+                        f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{target_url}"
                     )
                 if sock is not None:
                     try:
@@ -1247,7 +1253,7 @@ def fetch_html(
                     chunk = read_chunk(65536)
                 except TimeoutError as exc:
                     raise TimeoutError(
-                        f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{url}"
+                        f"抓取超过 {MAX_FETCH_TOTAL_SECONDS} 秒总时限：{target_url}"
                     ) from exc
                 if not chunk:
                     break
@@ -1262,11 +1268,12 @@ def fetch_html(
             # .get() 只拿第一条会漏解一层；get_all 合并后交给 _decompress 逐层解。
             ce_headers = resp.headers.get_all("Content-Encoding") or []
             raw = _decompress(compressed, ",".join(ce_headers) if ce_headers else None)
-            return raw, resp.headers.get_content_charset()
+            final_url = getattr(resp, "geturl", lambda: target_url)() or target_url
+            return raw, resp.headers.get_content_charset(), final_url
 
     context = _SSL_CONTEXT
     try:
-        raw, charset = _fetch(context)
+        raw, charset, final_url = _fetch(context)
     except urllib.error.URLError as exc:
         if not isinstance(exc.reason, ssl.SSLCertVerificationError):
             raise
@@ -1289,13 +1296,16 @@ def fetch_html(
             exc.reason,
         )
         context = _unverified_ssl_context()
-        raw, charset = _fetch(context)
+        raw, charset, final_url = _fetch(context)
 
     text = _decode_bytes(raw, charset, sniff_html=True)
     cookie = _solve_eo_bot_cookie(text)
     if cookie:
-        LOG.info("检测到 EO_Bot 反爬挑战，携带 cookie 重试一次：%s", url)
-        raw, charset = _fetch(context, {"Cookie": cookie})
+        retry_url = final_url or url
+        if url_validator is not None:
+            url_validator(retry_url)
+        LOG.info("检测到 EO_Bot 反爬挑战，携带 cookie 重试一次：%s", retry_url)
+        raw, charset, _ = _fetch(context, {"Cookie": cookie}, retry_url)
         text = _decode_bytes(raw, charset, sniff_html=True)
     return text
 
@@ -1408,6 +1418,7 @@ def _extract_container_content(html: str, url: str, body_xpath: str) -> dict | N
                 append_text(child.tail)
 
     walk(node)
+    flush()
     raw_content = "\n".join(part for part in parts if part).strip()
     if not raw_content:
         LOG.warning("article_body_mode=container 容器内没有可读文本：%s", body_xpath)

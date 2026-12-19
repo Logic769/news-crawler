@@ -170,12 +170,29 @@ def update_site(
                     continue
                 if key in payload:
                     site[key] = payload[key]
-            if (
-                admin_managed
-                and "list_url" in payload
-                and str(payload.get("list_url") or "") != old_list_url
-            ):
-                site["_admin_managed"] = True
+            if "list_url" in payload and str(payload.get("list_url") or "") != old_list_url:
+                new_list_url = str(payload.get("list_url") or "")
+                # 仅同步本次被修改的 list_url 的策略；保留手工维护的 list_urls
+                # 的原有信任，并在恢复允许私网时清除旧的公网限制标记。
+                site.pop("_admin_managed_list_url", None)
+                if admin_managed:
+                    if site.get("list_urls"):
+                        # 手工 list_urls 的信任不受管理台改动影响，只标记本次
+                        # 管理台写入的 list_url 在运行期强制公网解析。
+                        site.pop("_admin_managed", None)
+                        if new_list_url:
+                            site["_admin_managed_list_url"] = new_list_url
+                    else:
+                        site["_admin_managed"] = True
+                else:
+                    site.pop("_admin_managed", None)
+            elif admin_managed and site.get("list_urls") and site.get("_admin_managed"):
+                # 旧版本写入的整站标记会连手工 list_urls 一起强制公网解析：
+                # 管理台任何一次保存都把它收敛到当前的 list_url。
+                current_list_url = str(site.get("list_url") or "")
+                site.pop("_admin_managed", None)
+                if current_list_url:
+                    site["_admin_managed_list_url"] = current_list_url
             data["sources"][index] = site
             _write(Path(path), data)
             return _public(site)

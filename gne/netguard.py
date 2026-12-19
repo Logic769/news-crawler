@@ -63,6 +63,12 @@ def ensure_url_allowed(url: str, *, allow_private: bool = False) -> None:
     host = parts.hostname
     if not host:
         raise UnsafeUrlError("URL 缺少主机名")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise UnsafeUrlError(f"URL 端口不合法: {exc}") from exc
+    if port == 0:
+        raise UnsafeUrlError("URL 端口不合法: 0")
     if allow_private:
         return
     if not _host_is_public(host):

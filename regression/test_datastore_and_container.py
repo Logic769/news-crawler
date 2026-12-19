@@ -182,6 +182,78 @@ class DatastoreCollectTest(unittest.TestCase):
         self.assertEqual(result["stop_reason"], "empty")
         self.assertEqual(result["items"], [])
 
+    def test_first_page_total_complete_skips_dataproxy(self) -> None:
+        result, fetch_list, _ = self._collect(
+            _datastore_source(total=2), FIRST_HTML, SECOND_XML, cutoff=CUTOFF
+        )
+        self.assertEqual(fetch_list.call_count, 1)
+        self.assertEqual(self.fetch_text.call_count, 0)
+        self.assertEqual(result["pages"], 1)
+        self.assertEqual(result["stop_reason"], "done")
+        self.assertEqual(len(result["items"]), 2)
+
+    def test_short_first_page_still_paginates_when_total_is_larger(self) -> None:
+        records = "".join(
+            f'<record><![CDATA[<li><a href="/q/{index}.html" title="q{index}">q{index}</a>'
+            f'<span class="pull-right">2026-11-10</span></li>]]></record>'
+            for index in range(20)
+        )
+        first_html = (
+            '<html><body><script type="text/xml"><datastore><recordset>'
+            f"{records}</recordset></datastore></script></body></html>"
+        )
+        result, fetch_list, _ = self._collect(
+            _datastore_source(page_size=25, total=60), first_html, SECOND_XML, cutoff=CUTOFF
+        )
+        self.assertEqual(fetch_list.call_count, 1)
+        self.assertEqual(self.fetch_text.call_count, 1)
+        self.assertEqual(result["pages"], 2)
+        self.assertEqual(result["stop_reason"], "done")
+        self.assertEqual(len(result["items"]), 21)
+
+    def test_short_first_page_stops_when_total_unknown(self) -> None:
+        records = "".join(
+            f'<record><![CDATA[<li><a href="/q/{index}.html" title="q{index}">q{index}</a>'
+            f'<span class="pull-right">2026-11-10</span></li>]]></record>'
+            for index in range(2)
+        )
+        first_html = (
+            '<html><body><script type="text/xml"><datastore><recordset>'
+            f"{records}</recordset></datastore></script></body></html>"
+        )
+        result, _, _ = self._collect(
+            _datastore_source(page_size=25, total=0), first_html, SECOND_XML, cutoff=CUTOFF
+        )
+        self.assertEqual(self.fetch_text.call_count, 0)
+        self.assertEqual(result["pages"], 1)
+        self.assertEqual(result["stop_reason"], "done")
+        self.assertEqual(len(result["items"]), 2)
+
+    def test_auto_max_pages_follows_total_discovered_on_later_page(self) -> None:
+        first_html = FIRST_HTML.replace("<totalrecord>3</totalrecord>", "")
+        pages: list[str] = []
+        for page in range(2, 35):
+            records = "".join(
+                f'<record><![CDATA[<li><a href="/p/{page}-{index}.html" '
+                f'title="第{page}页{index}">第{page}页{index}</a>'
+                f'<span class="pull-right">2026-11-12</span></li>]]></record>'
+                for index in (1, 2)
+            )
+            pages.append(
+                f"<datastore><totalrecord>60</totalrecord><recordset>{records}</recordset></datastore>"
+            )
+        self.fetch_text = mock.Mock(side_effect=pages)
+        with mock.patch.object(
+            news_crawler, "fetch_list_html", return_value=first_html
+        ), mock.patch.object(url_extract, "fetch_text", self.fetch_text):
+            result = news_crawler.collect_list_entries_detailed(
+                _datastore_source(page_size=2, max_pages=0), cutoff=CUTOFF
+            )
+        self.assertEqual(self.fetch_text.call_count, 29)
+        self.assertEqual(result["pages"], 30)
+        self.assertEqual(result["stop_reason"], "done")
+        self.assertEqual(len(result["items"]), 60)
+
 
 class ContainerModeTest(unittest.TestCase):
     def test_extracts_multiple_paragraphs_and_skips_scripts(self) -> None:
@@ -207,6 +279,15 @@ class ContainerModeTest(unittest.TestCase):
         self.assertIn("第一段", result["content"])
         self.assertIn("尾部文字行内后缀", result["content"])
         self.assertIn("第二段", result["content"])
+
+    def test_inline_root_container_flushes_final_text(self) -> None:
+        result = url_extract._extract_container_content(
+            '<html><body><span id="c">行内正文</span></body></html>',
+            "https://example.com/a",
+            "//span[@id='c']",
+        )
+        assert result is not None
+        self.assertEqual(result["content"], "行内正文")
 
     def test_container_reapplied_after_browser_fallback(self) -> None:
         extractor = mock.Mock()

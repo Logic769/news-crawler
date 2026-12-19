@@ -15,6 +15,7 @@ from urllib.parse import quote
 from news_api.timeutil import (
     iso_or_none,
     local_iso,
+    parse_db_time,
     resolve_timezone,
     utc_iso_or_none,
 )
@@ -136,6 +137,11 @@ def row_to_article(
         if stored_utc and str(row["publish_time"] or "").strip()
         else None
     )
+    published_at = iso_or_none(row["publish_time"], tz_name)
+    if stored_utc_iso:
+        stored_utc_dt = parse_db_time(stored_utc, "UTC")
+        if stored_utc_dt is not None:
+            published_at = stored_utc_dt.astimezone(resolve_timezone(tz_name)).isoformat()
     return {
         "id": article_id,
         "source": source,
@@ -143,7 +149,7 @@ def row_to_article(
         "title": row["title"] or "",
         "list_title": row["list_title"] or "",
         "author": row["author"] or "",
-        "published_at": iso_or_none(row["publish_time"], tz_name),
+        "published_at": published_at,
         "published_at_utc": stored_utc_iso or utc_iso_or_none(row["publish_time"], tz_name),
         "published_raw": row["publish_time"] or "",
         "publish_time_source": (row["publish_time_source"] or "")

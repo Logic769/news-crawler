@@ -94,6 +94,77 @@ class ConfigStoreTest(unittest.TestCase):
         data = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual([site["name"] for site in data["sources"]], ["existing"])
 
+    def test_admin_marker_follows_actual_list_url_changes(self) -> None:
+        config_store.update_site(self.path, "existing", {"enabled": False}, admin_managed=True)
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertNotIn("_admin_managed", data["sources"][0])
+
+        config_store.update_site(
+            self.path,
+            "existing",
+            {"list_url": "https://example.com/list-2"},
+            admin_managed=True,
+        )
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertTrue(data["sources"][0].get("_admin_managed"))
+
+        # 相同 list_url 不改变策略；显式恢复 allow_private 时只有实际改 URL 才清除标记。
+        config_store.update_site(
+            self.path,
+            "existing",
+            {"list_url": "https://example.com/list-2"},
+            admin_managed=False,
+        )
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertTrue(data["sources"][0].get("_admin_managed"))
+
+        config_store.update_site(
+            self.path,
+            "existing",
+            {"list_url": "https://example.com/list-3"},
+            admin_managed=False,
+        )
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertNotIn("_admin_managed", data["sources"][0])
+
+    def test_admin_marker_preserves_manual_list_urls_trust(self) -> None:
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data["sources"][0]["list_urls"] = ["http://10.0.0.5/manual"]
+        data["sources"][0]["_admin_managed"] = True
+        self.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        config_store.update_site(
+            self.path, "existing", {"enabled": False}, admin_managed=True
+        )
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertNotIn("_admin_managed", data["sources"][0])
+        self.assertEqual(
+            data["sources"][0].get("_admin_managed_list_url"),
+            "https://example.com/list",
+        )
+
+        config_store.update_site(
+            self.path,
+            "existing",
+            {"list_url": "https://example.com/list-2"},
+            admin_managed=True,
+        )
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertNotIn("_admin_managed", data["sources"][0])
+        self.assertEqual(
+            data["sources"][0].get("_admin_managed_list_url"),
+            "https://example.com/list-2",
+        )
+
+        config_store.update_site(
+            self.path,
+            "existing",
+            {"list_url": "https://example.com/list-3"},
+            admin_managed=False,
+        )
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertNotIn("_admin_managed", data["sources"][0])
+        self.assertNotIn("_admin_managed_list_url", data["sources"][0])
+
     def test_write_falls_back_to_in_place_when_bind_mount_is_busy(self) -> None:
         # Docker 单文件 bind mount 上 os.replace 会 EBUSY；必须原地写成功，
         # 否则管理台改站点在容器里永远 500。
