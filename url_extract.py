@@ -784,7 +784,10 @@ def close_thread_browser() -> None:
 
 
 def fetch_html_with_browser(
-    url: str, *, url_validator: Callable[[str], None] | None = None
+    url: str,
+    *,
+    url_validator: Callable[[str], None] | None = None,
+    final_url_sink: list[str] | None = None,
 ) -> str | None:
     """Render a page with headless Chrome (Playwright) as a fallback.
 
@@ -885,6 +888,11 @@ def fetch_html_with_browser(
             page.wait_for_load_state("networkidle", timeout=RENDER_SETTLE_TIMEOUT_MS)
         except Exception:
             pass
+        if final_url_sink is not None:
+            try:
+                final_url_sink.append(str(page.url or url))
+            except Exception:
+                final_url_sink.append(url)
         return page.content()
     except Exception as exc:
         LOG.warning("浏览器回退失败：%s", exc)
@@ -1259,6 +1267,7 @@ def fetch_html(
     *,
     url_validator: Callable[[str], None] | None = None,
     pin_connection: bool = True,
+    final_url_sink: list[str] | None = None,
 ) -> str:
     """Fetch a page and decode it using the charset from headers/meta tags.
 
@@ -1401,8 +1410,10 @@ def fetch_html(
         if url_validator is not None:
             url_validator(retry_url)
         LOG.info("检测到 EO_Bot 反爬挑战，携带 cookie 重试一次：%s", retry_url)
-        raw, charset, _ = _fetch(context, {"Cookie": cookie}, retry_url)
+        raw, charset, final_url = _fetch(context, {"Cookie": cookie}, retry_url)
         text = _decode_bytes(raw, charset, sniff_html=True)
+    if final_url_sink is not None:
+        final_url_sink.append(final_url or url)
     return text
 
 
@@ -1544,6 +1555,7 @@ def extract_from_html(
     publish_time_xpath: str = "",
     body_xpath: str = "",
     body_mode: str = "",
+    final_url: str = "",
 ) -> dict | None:
     """Extract one article already-fetched HTML (shared by CLI and crawler).
 
@@ -1551,12 +1563,18 @@ def extract_from_html(
     fallback and image normalization, so both entry points keep identical
     semantics instead of maintaining two diverged copies.
     """
+    def _with_final_url(data: dict) -> dict:
+        # 重定向后的最终 URL（由 fetch_html / 浏览器回退经 final_url_sink 传出）：
+        # 调用方据此校验落地页仍属于允许的源，并记录实际抓取地址。
+        data["_final_url"] = final_url or url
+        return data
+
     if is_video_page(url, html):
         video = extract_video_meta(html, url)
         if video is not None:
             LOG.info("识别为视频页，使用 meta 适配抽取。")
             video["_source_html"] = html
-            return video
+            return _with_final_url(video)
 
     try:
         result = extractor.extract(
@@ -1618,10 +1636,15 @@ def extract_from_html(
                 return None
         else:
             LOG.info("直接抓取未提取到正文，正在用本机 Chrome 无头模式渲染...")
-            rendered = fetch_html_with_browser(url, url_validator=url_validator)
+            browser_urls: list[str] = []
+            rendered = fetch_html_with_browser(
+                url, url_validator=url_validator, final_url_sink=browser_urls
+            )
             if rendered is None:
                 LOG.info("无法提取正文。可能是列表页，或不是新闻文章页。")
                 return None
+            if browser_urls:
+                final_url = browser_urls[-1]
             html = rendered
             try:
                 result = extractor.extract(
@@ -1659,7 +1682,7 @@ def extract_from_html(
         LOG.warning("正文 HTML 清洗失败，已按空 HTML 处理: %s", url, exc_info=True)
         result["body_html"] = ""
     result["_source_html"] = html
-    return result
+    return _with_final_url(result)
 
 
 def extract_article(
@@ -1673,14 +1696,26 @@ def extract_article(
     publish_time_xpath: str = "",
     body_xpath: str = "",
     body_mode: str = "",
+    final_url_sink: list[str] | None = None,
 ) -> dict | None:
-    """抓取单个 URL 并抽取正文；必要时回退浏览器，失败或正文为空时返回 None。"""
+    """抓取单个 URL 并抽取正文；必要时回退浏览器，失败或正文为空时返回 None。
+
+    final_url_sink 非空时追加重定向后的最终 URL（HTTP 抓取取 resp.geturl()，
+    浏览器回退取 page.url），供调用方在入库前校验落地页仍属于允许的源。
+    """
     LOG.info("正在抓取: %s", url)
     already_rendered = False
+    final_url = ""
     try:
+        fetch_urls: list[str] = []
         html = fetch_html(
-            url, url_validator=url_validator, pin_connection=pin_connection
+            url,
+            url_validator=url_validator,
+            pin_connection=pin_connection,
+            final_url_sink=fetch_urls,
         )
+        if fetch_urls:
+            final_url = fetch_urls[-1]
     except urllib.error.HTTPError as exc:
         if exc.code not in BROWSER_FALLBACK_HTTP_CODES:
             LOG.warning("抓取失败（HTTP %s）。", exc.code)
@@ -1689,10 +1724,15 @@ def extract_article(
             LOG.info("直接抓取被拒绝(HTTP %s)，且浏览器回退已禁用。", exc.code)
             return None
         LOG.info("直接抓取被拒绝(HTTP %s)，正在用本机 Chrome 无头模式渲染...", exc.code)
-        rendered = fetch_html_with_browser(url, url_validator=url_validator)
+        browser_urls: list[str] = []
+        rendered = fetch_html_with_browser(
+            url, url_validator=url_validator, final_url_sink=browser_urls
+        )
         if rendered is None:
             LOG.warning("浏览器回退失败。")
             return None
+        if browser_urls:
+            final_url = browser_urls[-1]
         html = rendered
         already_rendered = True
     except (
@@ -1705,7 +1745,7 @@ def extract_article(
         LOG.warning("抓取失败（网络错误或网址无效）：%s", exc)
         return None
 
-    return extract_from_html(
+    result = extract_from_html(
         html,
         url,
         extractor,
@@ -1716,7 +1756,11 @@ def extract_article(
         publish_time_xpath=publish_time_xpath,
         body_xpath=body_xpath,
         body_mode=body_mode,
+        final_url=final_url,
     )
+    if result is not None and final_url_sink is not None:
+        final_url_sink.append(str(result.get("_final_url") or final_url or url))
+    return result
 
 
 def main() -> None:

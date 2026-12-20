@@ -207,7 +207,7 @@ class SchemeAndValidatorTest(unittest.TestCase):
         # handler 逐跳判断：命中代理的跳走代理，重定向后未命中代理的跳仍钉扎连接 IP。
         self.assertIn("ProxyHandler", names)
         proxy_handler = next(item for item in args if isinstance(item, urllib.request.ProxyHandler))
-        self.assertEqual(proxy_handler.proxies, {"https": "http://127.0.0.1:8888"})
+        self.assertEqual(getattr(proxy_handler, "proxies", None), {"https": "http://127.0.0.1:8888"})
         self.assertIn("_PinnedHTTPSHandler", names)
         self.assertIn("_PinnedHTTPHandler", names)
         self.assertIn("_ValidatingRedirectHandler", names)
@@ -228,7 +228,7 @@ class SchemeAndValidatorTest(unittest.TestCase):
         self.assertFalse(url_extract._request_is_proxied(http_direct))
         self.assertTrue(url_extract._request_is_proxied(http_proxied))
 
-        seen: list[object] = []
+        seen: list[tuple[object, object, object]] = []
         https_handler = url_extract._PinnedHTTPSHandler(validator, url_extract._SSL_CONTEXT)
         http_handler = url_extract._PinnedHTTPHandler(validator)
 
@@ -268,7 +268,7 @@ class SchemeAndValidatorTest(unittest.TestCase):
                 url_extract.fetch_html("https://example.com/a", url_validator=lambda _url: None)
         args = opener.call_args.args
         proxy_handler = next(item for item in args if isinstance(item, urllib.request.ProxyHandler))
-        self.assertEqual(proxy_handler.proxies, {})
+        self.assertEqual(getattr(proxy_handler, "proxies", None), {})
 
     def test_proxy_detection_is_scheme_specific(self) -> None:
         with mock.patch.object(url_extract.urllib.request, "getproxies", return_value={"no": "x"}):
