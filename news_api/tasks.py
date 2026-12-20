@@ -324,26 +324,41 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
         # 回退到列表日期时详情原文不再对应当前发布时间，清空避免误导下游。
         publish_raw_for_save = "" if publish_source == "list" else publish_raw
         source_html = str(result.get("_source_html") or "")
+        cleaned_title = news_crawler.clean_title(result.get("title"))
+        cleaned_content = news_crawler.clean_text(raw_content)
+        content_hash, canonical_url = news_crawler.find_duplicate_target(
+            conn, source, url, cleaned_title, cleaned_content
+        )
+        archive_payload: str | None = source_html or None
+        archive_kind = article_archive.KIND_RAW_HTML if source_html else ""
+        if status == "ok" and canonical_url:
+            # 与 process_entry 一致：同站点已有同内容的规范 ok 行时记 duplicate，
+            # 不产生第二个 ok 行，也不重复归档原文。
+            status = "duplicate"
+            error = f"内容与 {canonical_url} 重复"
+            archive_payload = None
+            archive_kind = ""
         article_id = news_crawler.save_article(
             conn,
             source,
             url,
-            title=news_crawler.clean_title(result.get("title")),
+            title=cleaned_title,
             publish_time=publish_text,
             publish_time_source=publish_source,
             publish_time_raw=publish_raw_for_save,
             title_source=title_source,
             # unknown_date 没有可信发布时间，不写站点时区；与 crawler 保持一致。
-            timezone=tz_name if status == "ok" else "",
+            timezone=tz_name if status in ("ok", "duplicate") else "",
             author=news_crawler.clean_text(result.get("author")),
-            content=news_crawler.clean_text(raw_content),
+            content=cleaned_content,
+            content_hash=content_hash,
             raw_content=raw_content,
             body_html=str(result.get("body_html") or ""),
             images=normalize_images_for_update(result.get("images"), url),
             status=status,
             error=error,
-            archive_payload=source_html or None,
-            archive_kind=article_archive.KIND_RAW_HTML if source_html else "",
+            archive_payload=archive_payload,
+            archive_kind=archive_kind,
         )
         return {
             "article_id": article_id,
@@ -352,7 +367,7 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
             "status": status,
             "title": news_crawler.clean_title(result.get("title")),
             "published_at": publish_dt.isoformat() if publish_dt else None,
-            "content_length": len(news_crawler.clean_text(raw_content)),
+            "content_length": len(cleaned_content),
             "is_video": bool(result.get("is_video")),
             "error": error or None,
         }

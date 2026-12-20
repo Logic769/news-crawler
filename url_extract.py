@@ -430,6 +430,70 @@ def content_needs_render(content: str | None) -> bool:
     return content_is_loading_placeholder(text)
 
 
+# 错误页识别：部分站点对已删除/不存在的文章返回 HTTP 200 + 错误页正文
+# （如江西科技厅接口直接返回 "404 Not Found openresty"）。只对短正文判定，
+# 长文章里引用 "404 Not Found" 之类的字样不算。ASCII 模式两侧不能用 \b：
+# 中文字符也属于 \w，"返回404 Not Found" 在 \b 下匹配不到。
+_ERROR_TITLE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:http\s+)?(?:error\s*[:：]?\s*)?(?:404|403|500|502|503)"
+    r"(?:\s*[-:：]?\s*"
+    r"(?:not\s+found|forbidden|internal\s+server\s+error|bad\s+gateway|"
+    r"service\s+unavailable|error|页面(?:不存在|未找到|找不到|无法找到)|错误(?:页面)?))?"
+    r"|(?:page\s+)?not\s+found"
+    r"|网页不存在|找不到(?:该)?页面|页面已删除|页面(?:不存在|未找到|找不到|无法找到)"
+    r")"
+    r"(?:\s*[-|·]?\s*(?:openresty|nginx|apache|iis|tengine|cloudflare))?"
+    r"[\s!！。.：:]*$",
+    re.IGNORECASE,
+)
+_ERROR_BODY_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:404\s*not\s*found|403\s*forbidden|500\s*internal\s+server\s+error|"
+    r"502\s*bad\s+gateway|503\s*service\s+unavailable|page\s+not\s+found)(?![A-Za-z0-9])"
+    r"|页面(?:不存在|未找到|找不到|无法找到)|网页不存在|找不到(?:该)?页面|页面已删除",
+    re.IGNORECASE,
+)
+# 单独的 "404"/"Not Found" 短标题（如 SPA 路由兜底页）只有在正文也是错误提示时
+# 才算错误页；标题本身不足以判定，避免把标题恰为 "404" 的短文误杀。
+_ERROR_BARE_TITLE_RE = re.compile(
+    r"^\s*(?:http\s+)?(?:error\s*[:：]?\s*)?(?:404|not\s+found|error)\s*[!！。.]*$",
+    re.IGNORECASE,
+)
+# 裸错误标题对应的正文提示词：服务器标识，或完整的「页面不存在」类错误短语。
+# 不收裸的「错误/不存在」：「本文讨论错误码」这类正常短文不能因为标题叫 404 被误杀。
+_ERROR_BARE_BODY_RE = re.compile(
+    r"openresty|nginx|apache|iis|tengine|not\s*found"
+    r"|(?:页面|网页)(?:不存在|未找到|找不到|无法找到|已删除)"
+    r"|找不到(?:该)?页面|您访问的页面",
+    re.IGNORECASE,
+)
+_ERROR_PAGE_MAX_TITLE = 60
+_ERROR_PAGE_MAX_BODY = 300
+
+
+def content_is_error_page(title: str | None, content: str | None) -> bool:
+    """Return True when a fetched page is an HTTP error page served with 200.
+
+    只在正文不超过 _ERROR_PAGE_MAX_BODY 时判定：错误页通常只有一两行提示；
+    长文章即使标题是 "404" 或正文里引用 "404 Not Found" 也不算错误页。
+    """
+    head = (title or "").strip()
+    body = (content or "").strip()
+    if not head and not body:
+        return False
+    if len(body) > _ERROR_PAGE_MAX_BODY:
+        return False
+    if body and _ERROR_BODY_RE.search(body):
+        return True
+    if not head or len(head) > _ERROR_PAGE_MAX_TITLE:
+        return False
+    if _ERROR_BARE_TITLE_RE.match(head):
+        # 只有裸 "404"/"Not Found" 标题：必须正文也像错误提示（如 "nginx"、
+        # "Not Found"、"页面不存在"）才算。
+        return bool(body) and bool(_ERROR_BARE_BODY_RE.search(body))
+    return bool(_ERROR_TITLE_RE.match(head))
+
+
 _VIDEO_PATH_RE = re.compile(r"/(?:shipin|video|vod|videos)/", re.IGNORECASE)
 
 
@@ -1488,6 +1552,13 @@ def extract_from_html(
         return merged
 
     result = _apply_container(result, html)
+    if result is not None and content_is_error_page(
+        result.get("title"), result.get("content")
+    ):
+        # 部分站点对已删除/不存在的文章返回 HTTP 200 + 错误页正文。这种页面
+        # 不需要浏览器回退（渲染后仍是同一错误页），直接按无法提取正文返回。
+        LOG.info("页面为错误页（HTTP 200 返回错误页），按无法提取正文处理: %s", url)
+        return None
 
     if result is None or content_needs_render(result.get("content")):
         if already_rendered:
@@ -1536,6 +1607,9 @@ def extract_from_html(
             result = _apply_container(result, html)
             if result is None:
                 LOG.info("浏览器渲染后仍无法提取正文。可能是列表页，或不是新闻文章页。")
+                return None
+            if content_is_error_page(result.get("title"), result.get("content")):
+                LOG.info("浏览器渲染后页面为错误页，按无法提取正文处理: %s", url)
                 return None
             if content_needs_render(result.get("content")):
                 if not content_is_too_short(result.get("content")):

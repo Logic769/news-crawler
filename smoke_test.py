@@ -174,12 +174,16 @@ def main() -> None:
                 "idx_articles_status_published",
                 "idx_articles_source_cover",
                 "idx_articles_status_updated",
+                "idx_articles_source_content_hash",
             }
             if not required <= indexes:
                 raise AssertionError(f"missing performance indexes: {required - indexes}")
             columns = {row[1] for row in conn.execute("PRAGMA table_info(articles)")}
-            if "content_length" not in columns:
-                raise AssertionError(f"missing content_length column: {columns}")
+            for required_column in ("content_length", "content_hash"):
+                if required_column not in columns:
+                    raise AssertionError(
+                        f"missing {required_column} column: {columns}"
+                    )
         finally:
             conn.close()
 
@@ -266,6 +270,7 @@ def main() -> None:
                 "idx_articles_status_updated",
                 "idx_articles_publish_time_utc",
                 "idx_articles_deadline",
+                "idx_articles_source_content_hash",
             }
             if not required_upgraded <= upgraded:
                 raise AssertionError(
@@ -282,6 +287,7 @@ def main() -> None:
                 "deadline",
                 "deadline_raw",
                 "project_status",
+                "content_hash",
             ):
                 if required_column not in columns:
                     raise AssertionError(

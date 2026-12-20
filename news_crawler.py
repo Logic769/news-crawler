@@ -41,6 +41,7 @@ from url_extract import (
     BROWSER_FALLBACK_HTTP_CODES,
     MIN_CONTENT_LENGTH,
     close_thread_browser,
+    content_is_error_page,
     content_is_too_short,
     extract_from_html,
     fetch_html,
@@ -55,7 +56,9 @@ DEFAULT_DB_FILE = "news.db"
 # 锁等待时长与 sqlite3.connect(timeout=...) 保持一致，避免 PRAGMA 把
 # 30s 的连接超时悄悄压成 5s（并发写时更早报 database is locked）。
 DB_BUSY_TIMEOUT_MS = 30000
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+# HTTP 200 返回错误页时 no_content 行的 error 文案（dedupe_articles.py 复用）。
+ERROR_PAGE_MESSAGE = "页面为错误页（HTTP 200 返回错误页）"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS articles (
@@ -84,6 +87,8 @@ CREATE TABLE IF NOT EXISTS articles (
     author       TEXT,
     content      TEXT,
     content_length INTEGER,
+    -- 正文内容指纹（sha256，忽略空白差异），用于同站点多 URL 指向同一内容时去重。
+    content_hash TEXT,
     raw_content  TEXT,
     -- 清洗后的正文 HTML（白名单标签/属性），供前端富文本渲染；历史行补列后为 NULL。
     body_html    TEXT,
@@ -148,6 +153,9 @@ _PERFORMANCE_INDEX_SQL = (
     # v8：项目申报公告按 deadline 排序/过滤（项目行 publish_time 为空）。
     "CREATE INDEX IF NOT EXISTS idx_articles_deadline "
     "ON articles(deadline)",
+    # v11：同站点内容指纹去重（查找已入库的同内容 ok 行）。
+    "CREATE INDEX IF NOT EXISTS idx_articles_source_content_hash "
+    "ON articles(source, content_hash)",
 )
 
 
@@ -159,6 +167,53 @@ def article_id_for(source: str, url: str) -> str:
     """Return a stable, URL-safe article id derived from source + url."""
     digest = hashlib.sha256(f"{source}\x1f{url}".encode()).hexdigest()
     return digest[:32]
+
+
+def content_hash_for(title: str | None, content: str | None) -> str:
+    """正文内容指纹（sha256）：同站点多个 URL 指向同一内容时据此去重。
+
+    正文不足 MIN_CONTENT_LENGTH 时信息量太低，单独用正文哈希容易把不同文章
+    共用的短模板/占位文本误判为重复，因此短正文要求标题也完全相同才生成
+    指纹；空正文返回空串（不参与去重）。
+    """
+    body = clean_text(content)
+    if not body:
+        return ""
+    if len(body) < MIN_CONTENT_LENGTH:
+        head = clean_title(title)
+        if not head:
+            return ""
+        material = f"{head}\x1f{body}"
+    else:
+        material = body
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def find_duplicate_target(
+    conn: sqlite3.Connection,
+    source: str,
+    url: str,
+    title: str | None,
+    content: str | None,
+) -> tuple[str, str]:
+    """计算内容指纹并查找同站点的规范行，返回 (content_hash, 规范行 URL)。
+
+    规范行是同一 source 下 content_hash 相同、状态为 ok 且 rowid 最小的一行：
+    老库里已存在的多份重复内容在 --force 重抓时会稳定收敛到最早入库的那条，
+    与本次处理顺序无关。当前 URL 本身就是规范行（或尚无规范行）时第二个
+    返回值为空串，表示正常入库为 ok。
+    """
+    content_hash = content_hash_for(title, content)
+    if not content_hash:
+        return "", ""
+    row = conn.execute(
+        "SELECT url FROM articles WHERE source = ? AND content_hash = ? "
+        "AND status = 'ok' ORDER BY rowid LIMIT 1",
+        (source, content_hash),
+    ).fetchone()
+    if row is None or str(row[0]) == url:
+        return content_hash, ""
+    return content_hash, str(row[0])
 
 
 def get_timezone(name: str | None):
@@ -738,6 +793,16 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     # article_id 唯一索引与 crawl_jobs 去重索引同样是结构的一部分：缺了它们
     # 早退会让 article_id 失去唯一约束、作业去重失效，因此一并校验。
     required_indexes |= {"idx_articles_article_id", "idx_crawl_jobs_dedupe"}
+    # 正文非空但 content_hash 为 NULL 才需要回填；回填后无法生成指纹的行
+    # （短正文且无标题）写空串作为「已计算、不参与去重」的标记，避免每次
+    # 启动都把这类行当成缺口、反复全表扫描并重跑回填。
+    has_hash_gap = bool(
+        "content_hash" in columns
+        and conn.execute(
+            "SELECT 1 FROM articles WHERE content_hash IS NULL "
+            "AND content IS NOT NULL AND content <> '' LIMIT 1"
+        ).fetchone()
+    )
     if (
         version >= SCHEMA_VERSION
         and {
@@ -754,8 +819,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
             "deadline",
             "deadline_raw",
             "project_status",
+            "content_hash",
         } <= columns
         and required_indexes <= indexes
+        and not has_hash_gap
     ):
         return
     if "article_id" not in columns:
@@ -783,6 +850,9 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     # v9：正文 HTML 富文本。只补列，历史行不回填（原文已不可得）。
     if "body_html" not in columns:
         conn.execute("ALTER TABLE articles ADD COLUMN body_html TEXT")
+    # v11：正文内容指纹（同站点多 URL 指向同一内容时去重）；老库补列后回填。
+    if "content_hash" not in columns:
+        conn.execute("ALTER TABLE articles ADD COLUMN content_hash TEXT")
 
     # 分批回填，避免大库一次性 fetchall 占满内存；仍在同一事务内，保证
     # article_id 全部回填后才会置位 user_version。用 rowid 键集分页而不是
@@ -808,6 +878,27 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         "UPDATE articles SET content_length = length(content) "
         "WHERE content_length IS NULL AND content IS NOT NULL"
     )
+    # 回填 content_hash（v11）：按行内标题与正文计算，空正文的行保持 NULL；
+    # 无法生成指纹的行（短正文且无标题）写空串，标记已计算过。
+    last_rowid = -1
+    while True:
+        batch = conn.execute(
+            "SELECT rowid, title, list_title, content FROM articles "
+            "WHERE content_hash IS NULL "
+            "AND content IS NOT NULL AND content <> '' AND rowid > ? "
+            "ORDER BY rowid LIMIT 2000",
+            (last_rowid,),
+        ).fetchall()
+        if not batch:
+            break
+        updates = [
+            (content_hash_for(title or list_title, content), rowid)
+            for rowid, title, list_title, content in batch
+        ]
+        conn.executemany(
+            "UPDATE articles SET content_hash = ? WHERE rowid = ?", updates
+        )
+        last_rowid = batch[-1][0]
     # 回填 publish_time_utc：按每行自己的 timezone 换算，缺 timezone 的行保持
     # NULL（查询侧对 NULL 回退旧的墙钟比较，行为与升级前一致）。
     last_rowid = -1
@@ -3039,6 +3130,7 @@ def save_article(
     images: list[str] | None = None,
     status: str,
     error: str = "",
+    content_hash: str = "",
     archive_payload: str | bytes | None = None,
     archive_kind: str = "",
     archive_content_type: str = "text/html; charset=utf-8",
@@ -3062,6 +3154,8 @@ def save_article(
         json.dumps(images, ensure_ascii=False) if images is not None else None
     )
     stamp = now_iso()
+    if not content_hash and content:
+        content_hash = content_hash_for(title or list_title, content)
     conn.execute(
         """
         INSERT INTO articles (
@@ -3069,9 +3163,9 @@ def save_article(
             publish_time_utc, publish_time_source, publish_time_raw,
             list_publish_time, title_source, deadline, deadline_raw,
             project_status, timezone, author, content,
-            content_length, raw_content, body_html, images, status, error,
+            content_length, content_hash, raw_content, body_html, images, status, error,
             first_seen_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source, url) DO UPDATE SET
             article_id = excluded.article_id,
             list_title = COALESCE(NULLIF(excluded.list_title, ''), articles.list_title),
@@ -3110,6 +3204,10 @@ def save_article(
             content = COALESCE(NULLIF(excluded.content, ''), articles.content),
             content_length = CASE WHEN excluded.content <> ''
                 THEN length(excluded.content) ELSE articles.content_length END,
+            -- 指纹必须与 content 同步：本次写了新正文就用新指纹；本次没写正文
+            -- （只更新状态）时保留旧指纹，避免状态更新把旧正文的指纹抹掉。
+            content_hash = CASE WHEN excluded.content <> ''
+                THEN excluded.content_hash ELSE articles.content_hash END,
             raw_content = COALESCE(NULLIF(excluded.raw_content, ''), articles.raw_content),
             body_html = COALESCE(NULLIF(excluded.body_html, ''), articles.body_html),
             images = CASE WHEN excluded.images IS NULL
@@ -3137,6 +3235,7 @@ def save_article(
             author,
             content,
             len(content),
+            content_hash,
             raw_content,
             body_html,
             images_json,
@@ -3186,7 +3285,7 @@ def should_skip_stored(
     也就是重抓一次：宁可多抓一次，也不要让一批条目永远停留在无法判定的状态。
     """
     row = conn.execute(
-        "SELECT status, publish_time, timezone, deadline FROM articles "
+        "SELECT status, publish_time, timezone, deadline, content_hash FROM articles "
         "WHERE source = ? AND url = ?",
         (source, url),
     ).fetchone()
@@ -3194,6 +3293,15 @@ def should_skip_stored(
         return False
     if row[0] == "ok":
         return True
+    if row[0] == "duplicate":
+        # 重复行只在同站点仍有同指纹的规范 ok 行时才跳过；规范行被删或
+        # --force 重抓后正文变了，就重新抓取，让该 URL 有机会升级为 ok。
+        canonical = conn.execute(
+            "SELECT 1 FROM articles WHERE source = ? AND content_hash = ? "
+            "AND status = 'ok' AND url <> ? LIMIT 1",
+            (source, row[4] or "", url),
+        ).fetchone()
+        return canonical is not None
     if row[0] != "old":
         return False
     # 行内时区可能是历史版本写入的非法名：get_timezone() 会静默回落到运行环境
@@ -3793,6 +3901,25 @@ def process_entry(
     # content 继续存归一化文本（搜索/摘要/既有下游语义不变），
     # raw_content 存原始换行版本，供正文展示与导出使用。
     raw_content = str(result.get("content") or "").strip()
+    if content_is_error_page(result.get("title"), raw_content):
+        # 接口型源的正文也可能直接是错误页文本（HTTP 200 + "404 Not Found"），
+        # 这种行不是文章正文，按无正文记录并重试，不能当成 ok 入库。
+        # 不写 title：错误页的 <title> 是 "404 Not Found" 之类的站点错误标题，
+        # 写进去会把此前成功抓到的正常标题覆盖掉；已有正文按部分更新语义保留
+        # （与 --force 重抓失败时一致，成功重抓会整体替换）。
+        save_article(
+            conn,
+            source_name,
+            url,
+            list_title=entry.get("title", ""),
+            list_publish_time=list_publish_text,
+            status="no_content",
+            error=ERROR_PAGE_MESSAGE,
+            archive_payload=archive_payload,
+            archive_kind=archive_kind,
+            archive_content_type=archive_content_type,
+        )
+        return "no_content"
     publish_raw = clean_text(result.get("publish_time"))
     # 详情日期不允许“未来年份自动减一年”：那会把 2026 年的正文时间
     # 改成 2025 年，从而错误命中 old。解析失败时交给列表日期兜底。
@@ -3905,12 +4032,54 @@ def process_entry(
         )
         return "unknown_date"
 
+    cleaned_content = clean_text(raw_content)
+    clean_detail_title = clean_title(result.get("title"))
+    content_hash, canonical_url = find_duplicate_target(
+        conn,
+        source_name,
+        url,
+        clean_detail_title or clean_title(entry.get("title", "")),
+        cleaned_content,
+    )
+    if canonical_url:
+        # 同站点多个 URL 指向同一内容（列表接口重复返回）：只保留最早的
+        # 规范行，其余记为 duplicate 并从默认列表/分析中排除。正文照常保存，
+        # 规范行日后被删或内容变化时该行可重新抓取升级为 ok；不重复归档。
+        LOG.info(
+            "[%s] 内容重复，合并到 %s：%s",
+            source_name,
+            canonical_url,
+            url,
+        )
+        save_article(
+            conn,
+            source_name,
+            url,
+            list_title=entry.get("title", ""),
+            title=clean_detail_title,
+            publish_time=publish_text,
+            publish_time_source=publish_source,
+            publish_time_raw=publish_raw_for_save,
+            list_publish_time=list_publish_text,
+            title_source=title_source,
+            timezone=tz_name,
+            author=clean_text(result.get("author")),
+            content=cleaned_content,
+            content_hash=content_hash,
+            raw_content=raw_content,
+            body_html=str(result.get("body_html") or ""),
+            images=normalize_images_for_update(result.get("images"), url),
+            status="duplicate",
+            error=f"内容与 {canonical_url} 重复",
+        )
+        return "duplicate"
+
     save_article(
         conn,
         source_name,
         url,
         list_title=entry.get("title", ""),
-        title=clean_title(result.get("title")),
+        title=clean_detail_title,
         publish_time=publish_text,
         publish_time_source=publish_source,
         publish_time_raw=publish_raw_for_save,
@@ -3918,7 +4087,8 @@ def process_entry(
         title_source=title_source,
         timezone=tz_name,
         author=clean_text(result.get("author")),
-        content=clean_text(raw_content),
+        content=cleaned_content,
+        content_hash=content_hash,
         raw_content=raw_content,
         body_html=str(result.get("body_html") or ""),
         images=normalize_images_for_update(result.get("images"), url),
@@ -3945,6 +4115,7 @@ def run_source(
         "ok": 0,
         "old": 0,
         "skip": 0,
+        "duplicate": 0,
         "no_content": 0,
         "unknown_date": 0,
         "error": 0,
@@ -4041,12 +4212,13 @@ def run_source(
                 if status != "skip":
                     processed += 1
             LOG.info(
-                "[%s] 完成：新增/更新 %d，跳过 %d，过期 %d，无正文 %d，"
+                "[%s] 完成：新增/更新 %d，跳过 %d，过期 %d，重复 %d，无正文 %d，"
                 "未知日期 %d，错误 %d",
                 source_name,
                 counts["ok"],
                 counts["skip"],
                 counts["old"],
+                counts["duplicate"],
                 counts["no_content"],
                 counts["unknown_date"],
                 counts["error"],
@@ -4073,9 +4245,10 @@ def run_exit_code(total: dict[str, int]) -> int:
 
     单个站点全部失败、或所有站点都没有产出且至少一个站点报错时，整轮视为失败；
     没有新文章（list_empty）不算失败，正常返回 0。no_content/unknown_date 也是
-    处理失败状态，不能因为「有记录」就当成有效产出。
+    处理失败状态，不能因为「有记录」就当成有效产出。duplicate 表示内容已由同
+    站点更早的 ok 行承载，属于有效产出（不算失败）。
     """
-    effective = sum(total.get(key, 0) for key in ("ok", "old", "skip"))
+    effective = sum(total.get(key, 0) for key in ("ok", "old", "skip", "duplicate"))
     failed = sum(total.get(key, 0) for key in ("error", "no_content", "unknown_date"))
     return 1 if effective == 0 and failed > 0 else 0
 

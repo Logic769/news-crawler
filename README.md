@@ -38,6 +38,7 @@
 | `verify_live_news.py` | 实时新闻抓取验证（默认抽取 10 静态 / 10 JS 渲染 / 10 视频） |
 | `article_archive.py` | 公告原文归档：抓取时保留原始快照，索引存库、正文存 gzip 文件 |
 | `backfill_archives.py` | 给历史文章补原文快照（默认用库内正文，`--fetch-html` 才重抓） |
+| `dedupe_articles.py` | 清理历史库重复内容与错误页行（默认只读统计，`--apply` 才写入） |
 | `live_news_pool.json` | 实时验证页面池（100 静态 / 50 JS 渲染 / 50 视频） |
 | `AGENTS.md` | 多 Agent 协作与开发说明（架构、规范、发布流程） |
 | `gne/` | 新闻抽取核心库（重构版，按字段拆分于 `gne/extractors/`） |
@@ -262,13 +263,13 @@ curl "http://localhost:8000/v1/articles?include_content=true&page_size=5"
 # 按站点、时间范围、关键词过滤
 curl "http://localhost:8000/v1/articles?source=chinanews&published_from=2026-10-01&published_to=2026-10-30&q=经济"
 
-# 查看全部状态（ok/old/no_content/unknown_date/error）
+# 查看全部状态（ok/old/duplicate/no_content/unknown_date/error）
 curl "http://localhost:8000/v1/articles?status=all&page_size=50"
 ```
 
 | 参数 | 说明 |
 | --- | --- |
-| `status` | `ok`（默认）、`old`、`no_content`、`unknown_date`、`error`、`all` |
+| `status` | `ok`（默认）、`old`、`duplicate`、`no_content`、`unknown_date`、`error`、`all` |
 | `source` | 站点名，对应配置里的 `name` |
 | `published_from` / `published_to` | 日期或 ISO 时间；只写日期时按 `NEWS_TIMEZONE` 解释，结束日期包含当天。项目申报行 `publish_time` 为空，会被这两个参数排除 |
 | `deadline_from` / `deadline_to` | 项目申报专用：按 `deadline` 过滤（站点墙钟），只写日期时结束日期包含当天；带时区偏移的时间只取墙钟部分，不做时区换算；与 `published_from`/`published_to` 同时传会 AND 成空集，请二选一 |
@@ -719,7 +720,8 @@ docker compose run --rm --entrypoint python crawler -X utf8 backfill_archives.py
 | `ok` | 成功抓取且发布时间在时间范围内 |
 | `old` | 已确认超出时间范围，不会重复抓取 |
 | `skip` | 数据库已有记录，本次跳过 |
-| `no_content` | 正文提取失败 |
+| `duplicate` | 同站点已有更早入库的 `ok` 行正文内容相同，本行合并到该规范行 |
+| `no_content` | 正文提取失败，或页面为 HTTP 200 返回的错误页（如 `404 Not Found openresty`） |
 | `unknown_date` | 无法解析发布日期 |
 | `error` | 抓取过程出错 |
 | `list_empty` | 列表页没有解析到条目 |

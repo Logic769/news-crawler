@@ -333,7 +333,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def articles(
         request: Request,
         status: str = Query(
-            "ok", pattern="^(ok|old|no_content|unknown_date|error|all)$"
+            "ok", pattern="^(ok|old|duplicate|no_content|unknown_date|error|all)$"
         ),
         source: str | None = Query(None, max_length=100),
         published_from: str | None = Query(None, max_length=40),
