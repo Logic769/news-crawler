@@ -324,6 +324,15 @@ class TimeExtractorTest(unittest.TestCase):
         self.assertEqual(value, "2026-11-11")
         self.assertEqual(source, "labeled_text")
 
+    def test_label_outside_window_is_not_matched(self) -> None:
+        # 第二个标签位于 500 字窗口之外（索引 501），前瞻字符只能用于补全
+        # 窗口内已开始的日期，不能把窗口外的标签当成发布时间。
+        html = (
+            "<html><body><p>发布时间：" + "x" * 496 + "发布时间：2026-11-11</p>"
+            "</body></html>"
+        )
+        self.assertEqual(TimeExtractor().extract_from_labeled_text(fromstring(html)), "")
+
     def test_labeled_date_at_480_chars_still_extracted(self) -> None:
         html = (
             "<html><body><p>" + "x" * 480 + "发布时间：2026-11-11</p>"

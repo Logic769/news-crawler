@@ -434,6 +434,10 @@ class TimeExtractor:
                 label_index = min(text.find(label) for label in labels if label in text)
                 window = self._labeled_window(node, label_index)
                 for labeled in _LABELED_DATE_RE.finditer(window):
+                    # 窗口后的前瞻字符只用于补全窗口内已开始的日期匹配：
+                    # 起点落在 500 字窗口之外的标签不参与匹配。
+                    if labeled.start() >= _MAX_LABELED_WINDOW_CHARS:
+                        break
                     date_text = self._trim_labeled_text(labeled.group(1))
                     result = self._extract_date_value(date_text)
                     if result:
