@@ -357,38 +357,30 @@ class TimeExtractor:
     def _labeled_window(self, node, start: int = 0) -> str:
         """取标签文本节点之后的有限窗口，不跨块级元素。
 
-        窗口上限 500 字；若窗口被截断，再向前多看至多 40 个字符，
-        避免恰好跨在边界上的日期被截成一位日（如 ``2026-11-1``）。
+        窗口上限 500 字；截断后最多再向前多看 40 个字符（可跨多个后续
+        文本节点累计），让恰好跨在边界上的日期能完整落入窗口，同时仍
+        是有界窗口、不扫描全文。
         """
         raw = str(node)
-        initial_full = raw[start:]
-        initial = initial_full[:_MAX_LABELED_WINDOW_CHARS]
-        parts = [initial]
-        total = len(initial)
-        if len(initial_full) > _MAX_LABELED_WINDOW_CHARS:
-            parts.append(
-                initial_full[
-                    _MAX_LABELED_WINDOW_CHARS:
-                    _MAX_LABELED_WINDOW_CHARS + _MAX_LABELED_DATE_LOOKAHEAD
-                ]
-            )
+        parts: list[str] = []
+        total = 0
+        limit = _MAX_LABELED_WINDOW_CHARS + _MAX_LABELED_DATE_LOOKAHEAD
+
+        def _append(text: str) -> bool:
+            nonlocal total
+            if not text or total >= limit:
+                return total >= limit
+            need = limit - total
+            piece = text[:need]
+            parts.append(piece)
+            total += len(piece)
+            return total >= limit
+
+        if _append(raw[start:]):
             return "".join(parts)
         for text in self._iter_following_text(node):
-            if total >= _MAX_LABELED_WINDOW_CHARS:
-                if not text:
-                    continue
-                parts.append(text[:_MAX_LABELED_DATE_LOOKAHEAD])
+            if _append(text):
                 break
-            remaining = _MAX_LABELED_WINDOW_CHARS - total
-            if len(text) > remaining:
-                parts.append(text[:remaining])
-                parts.append(text[remaining:remaining + _MAX_LABELED_DATE_LOOKAHEAD])
-                break
-            parts.append(text)
-            total += len(text)
-            window = "".join(parts)
-            if self._extract_date_value(window):
-                return window
         return "".join(parts)
 
     @staticmethod

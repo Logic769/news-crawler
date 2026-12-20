@@ -77,6 +77,86 @@ class MigrationV12TriggerTest(unittest.TestCase):
                 reopened.close()
 
 
+class TriggerEffectiveTitleTest(unittest.TestCase):
+    def test_list_title_change_keeps_hash_when_title_present(self) -> None:
+        """短正文已有非空 title 时，仅 list_title 变化不清空指纹。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = news_crawler.init_db(str(Path(tmp) / "x.db"))
+            try:
+                news_crawler.save_article(
+                    conn,
+                    "s",
+                    "https://e.com/short",
+                    title="详情标题",
+                    list_title="列表标题甲",
+                    content="附件.doc",
+                    status="ok",
+                )
+                before = conn.execute(
+                    "SELECT content_hash FROM articles WHERE url = 'https://e.com/short'"
+                ).fetchone()[0]
+                conn.execute(
+                    "UPDATE articles SET list_title = '列表标题乙' WHERE url = 'https://e.com/short'"
+                )
+                conn.commit()
+                after = conn.execute(
+                    "SELECT content_hash FROM articles WHERE url = 'https://e.com/short'"
+                ).fetchone()[0]
+                self.assertEqual(after, before)
+                # 有效标题变化（title 为空时 list_title 生效）仍使指纹失效
+                news_crawler.save_article(
+                    conn,
+                    "s",
+                    "https://e.com/short2",
+                    title="",
+                    list_title="列表标题甲",
+                    content="附件.doc",
+                    status="ok",
+                )
+                conn.execute(
+                    "UPDATE articles SET list_title = '列表标题乙' WHERE url = 'https://e.com/short2'"
+                )
+                conn.commit()
+                after2 = conn.execute(
+                    "SELECT content_hash FROM articles WHERE url = 'https://e.com/short2'"
+                ).fetchone()[0]
+                self.assertIsNone(after2)
+            finally:
+                conn.close()
+
+    def test_v12_gap_does_not_recheck_existing_hashes(self) -> None:
+        """已升级 v12 库有 NULL 缺口时只补缺口，不重新校验/重算已有指纹。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "v12.db")
+            conn = news_crawler.init_db(db_path)
+            news_crawler.save_article(
+                conn, "s", "https://e.com/1", title="标题", content=LONG_BODY, status="ok"
+            )
+            # 人为写入一个与正文不符的“已有指纹”，v12 已升级库不应再重算它。
+            wrong = "0" * 64
+            conn.execute(
+                "UPDATE articles SET content_hash = ? WHERE url = 'https://e.com/1'", (wrong,)
+            )
+            conn.execute(
+                "INSERT INTO articles (source, url, title, content, content_hash, status) "
+                "VALUES ('s', 'https://e.com/2', '标题', ?, NULL, 'ok')",
+                (LONG_BODY,),
+            )
+            conn.commit()
+            conn.close()
+            reopened = news_crawler.init_db(db_path)
+            try:
+                rows = dict(
+                    reopened.execute("SELECT url, content_hash FROM articles").fetchall()
+                )
+                self.assertEqual(rows["https://e.com/1"], wrong)
+                self.assertEqual(
+                    rows["https://e.com/2"], news_crawler.content_hash_for("标题", LONG_BODY)
+                )
+            finally:
+                reopened.close()
+
+
 class DedupeSerializationTest(unittest.TestCase):
     def test_write_transaction_serializes_two_connections(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -188,6 +268,25 @@ class ExtractSourceOwnershipTest(unittest.TestCase):
             finally:
                 conn.close()
             self.assertEqual(count, 0)
+
+    def test_platform_and_unknown_roots_are_not_merged(self) -> None:
+        """托管平台/未知后缀下只接受配置主机及其子域名，不按后缀长度合并。"""
+        cases = [
+            ("https://a.airline.aero/list", "https://b.airline.aero/x", False),
+            ("https://a.airline.aero/list", "https://sub.a.airline.aero/x", True),
+            ("https://foo.blogspot.com/list", "https://bar.blogspot.com/x", False),
+            ("https://foo.blogspot.com/list", "https://news.foo.blogspot.com/x", True),
+            ("https://foo.herokuapp.com/list", "https://bar.herokuapp.com/x", False),
+            ("https://www.example.com/list", "https://news.example.com/x", False),
+            ("https://www.example.com/list", "https://www.example.com/x", True),
+            ("https://www.example.com/list", "https://sub.www.example.com/x", True),
+        ]
+        for configured, target, expected in cases:
+            with self.subTest(configured=configured, target=target):
+                source = {"list_url": configured}
+                self.assertEqual(
+                    news_crawler.url_host_belongs_to_source(target, source), expected
+                )
 
     def test_unknown_multi_part_suffix_is_rejected(self) -> None:
         """公共后缀不在已知表里时不能把同后缀的其他站点当成同站点。"""

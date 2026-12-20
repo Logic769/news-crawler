@@ -324,6 +324,15 @@ class TimeExtractorTest(unittest.TestCase):
         self.assertEqual(value, "2026-11-11")
         self.assertEqual(source, "labeled_text")
 
+    def test_lookahead_accumulates_across_text_nodes(self) -> None:
+        # 日期跨过 500 字边界且最后一位在后续 <span> 中：前瞻预算应跨节点累计。
+        html = (
+            "<html><body><p>发布时间：" + "x" * 486
+            + "发布时间：2026-11-1<span>1</span></p></body></html>"
+        )
+        value = TimeExtractor().extract_from_labeled_text(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
+
     def test_label_outside_window_is_not_matched(self) -> None:
         # 第二个标签位于 500 字窗口之外（索引 501），前瞻字符只能用于补全
         # 窗口内已开始的日期，不能把窗口外的标签当成发布时间。

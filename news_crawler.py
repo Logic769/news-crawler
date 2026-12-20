@@ -937,30 +937,32 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         )
         last_rowid = batch[-1][0]
     # v12：旧版本程序（v10）可能绕过指纹约定改写正文而保留旧 content_hash。
-    # 迁移时一次性校验非空指纹与当前正文/标题是否一致，不一致则重算；
-    # 之后由 trg_articles_content_hash_sync 触发器在正文变化且指纹未同步时
-    # 将 content_hash 置 NULL，回到 v11 的缺口回填路径。
-    last_rowid = -1
-    while True:
-        batch = conn.execute(
-            "SELECT rowid, title, list_title, content, content_hash FROM articles "
-            "WHERE content IS NOT NULL AND content <> '' "
-            "AND content_hash IS NOT NULL AND rowid > ? "
-            "ORDER BY rowid LIMIT 2000",
-            (last_rowid,),
-        ).fetchall()
-        if not batch:
-            break
-        updates = []
-        for rowid, title, list_title, content, stored_hash in batch:
-            computed = content_hash_for(title or list_title, content)
-            if computed != stored_hash:
-                updates.append((computed, rowid))
-        if updates:
-            conn.executemany(
-                "UPDATE articles SET content_hash = ? WHERE rowid = ?", updates
-            )
-        last_rowid = batch[-1][0]
+    # 仅在从旧版本升级时一次性校验非空指纹与当前正文/有效标题是否一致，
+    # 不一致则重算；之后由 trg_articles_content_hash_sync 触发器在正文或
+    # 短正文有效标题变化且指纹未同步时将 content_hash 置 NULL，回到 v11 的
+    # 增量缺口回填路径，避免已升级库每次启动都全表重算。
+    if version < 12:
+        last_rowid = -1
+        while True:
+            batch = conn.execute(
+                "SELECT rowid, title, list_title, content, content_hash FROM articles "
+                "WHERE content IS NOT NULL AND content <> '' "
+                "AND content_hash IS NOT NULL AND rowid > ? "
+                "ORDER BY rowid LIMIT 2000",
+                (last_rowid,),
+            ).fetchall()
+            if not batch:
+                break
+            updates = []
+            for rowid, title, list_title, content, stored_hash in batch:
+                computed = content_hash_for(title or list_title, content)
+                if computed != stored_hash:
+                    updates.append((computed, rowid))
+            if updates:
+                conn.executemany(
+                    "UPDATE articles SET content_hash = ? WHERE rowid = ?", updates
+                )
+            last_rowid = batch[-1][0]
     # 回填 publish_time_utc：按每行自己的 timezone 换算，缺 timezone 的行保持
     # NULL（查询侧对 NULL 回退旧的墙钟比较，行为与升级前一致）。
     last_rowid = -1
@@ -1005,8 +1007,9 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         "AFTER UPDATE OF content, title, list_title ON articles "
         "WHEN NEW.content_hash IS OLD.content_hash AND ("
         "NEW.content IS NOT OLD.content OR ("
-        "length(COALESCE(NEW.content, '')) < 100 AND ("
-        "NEW.title IS NOT OLD.title OR NEW.list_title IS NOT OLD.list_title))) "
+        "length(COALESCE(NEW.content, '')) < 100 AND "
+        "COALESCE(NULLIF(NEW.title, ''), NEW.list_title) IS NOT "
+        "COALESCE(NULLIF(OLD.title, ''), OLD.list_title))) "
         "BEGIN UPDATE articles SET content_hash = NULL WHERE rowid = NEW.rowid; END"
     )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -1916,12 +1919,12 @@ _MULTI_PART_SUFFIXES = frozenset(
 
 
 def _site_root(host: str) -> str | None:
-    """Best-effort registrable root for a configured host, or None if ambiguous.
+    """Confidently-known registrable root for a configured host, or None.
 
-    只对可明确判断的情况返回根域：两段主机名（example.com）、已知二级公共
-    后缀（foo.gov.cn / foo.com.br）、或 gTLD 三段主机（www.example.com）。
-    其他未知多段后缀（如 foo.co.zz）返回 None，调用方只接受精确主机或其
-    子域名，避免把同后缀的其他站点误判为同一站点。
+    只对能确定的受控多级公共后缀（如 gov.cn、com.br、co.uk 表中的条目）返回
+    根域；普通 gTLD 无法从字符串可靠区分普通域名与托管平台公共后缀
+    （如 blogspot.com、herokuapp.com），因此返回 None，由调用方只接受精确
+    主机及其子域名，避免把不同注册主体误判为同一来源。
     """
     lowered = host.lower().strip(".")
     try:
@@ -1931,13 +1934,10 @@ def _site_root(host: str) -> str | None:
         pass
     labels = lowered.split(".")
     if len(labels) <= 2:
-        return lowered
+        return None
     suffix = ".".join(labels[-2:])
-    if suffix in _MULTI_PART_SUFFIXES:
+    if suffix in _MULTI_PART_SUFFIXES and len(labels) >= 3:
         return ".".join(labels[-3:])
-    if len(labels[-1]) > 2:
-        # gTLD（com/net/org/...）没有二级公共后缀，最后两段即注册根域。
-        return suffix
     return None
 
 
@@ -1945,10 +1945,11 @@ def url_host_belongs_to_source(url: str, source: dict[str, Any]) -> bool:
     """Whether url's hostname belongs to one of the site config's declared hosts.
 
     Accepts an exact configured host, a subdomain of a configured host, or a
-    host under the same confidently-known registrable root (e.g. ``www.mof.gov.cn``
-    and ``nys.mof.gov.cn``). Unknown multi-part suffixes are handled
-    conservatively (exact host / its subdomains only) so unrelated third-party
-    URLs cannot be attributed to the configured source.
+    host under the same confidently-known registrable root for controlled
+    multi-part suffixes (e.g. ``www.mof.gov.cn`` and ``nys.mof.gov.cn``). For
+    everything else (plain gTLDs, hosting platforms, unknown suffixes) only
+    the configured host and its subdomains are accepted, so unrelated
+    third-party URLs cannot be attributed to the configured source.
     """
     origin = _url_origin(url)
     if origin is None:
