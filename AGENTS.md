@@ -234,7 +234,7 @@ result = extract_article("https://example.com/article.html", GeneralNewsExtracto
 
 列表参数：`status`、`source`、`published_from`、`published_to`、`deadline_from`、`deadline_to`、`q`、`page`、`page_size`、`order`（`published_desc`/`published_asc`/`updated_desc`/`deadline_desc`/`deadline_asc`）、`include_content`（为 `true` 时列表返回 `content`；`raw_content` 无论何时都只在详情返回）。项目申报行 `publish_time` 为空，使用 `published_from`/`published_to` 会被排除，应按 `deadline` 过滤（`deadline` 为站点墙钟，`deadline_*` 带时区偏移时只取墙钟部分、不做换算；`deadline_*` 与 `published_*` 同时传会 AND 成空集）。文章列表与作业列表返回 `{"data": [...], "meta": {...}}`；文章详情、统计、健康检查返回对应对象；`/v1/sources` 返回 `{"data": [...]}`。`/v1/admin/sites` 写入前会把原 `sources.local.json` 备份到 `NEWS_BACKUP_DIR`（compose 默认 `/app/backups`），并保留未识别的扩展键；接口型源的 `api`、`pagination` 等字段不在管理接口可改范围内。
 
-设置 `NEWS_API_KEY` 后，除 `/v1/health` 与文档外都需 `X-API-Key` 或 `Authorization: Bearer <key>`。作业状态为 `queued`/`running`/`succeeded`/`failed`，单进程执行，避免 SQLite 并发写冲突。排队 + 运行中的作业上限为 `NEWS_MAX_PENDING_JOBS`（默认 50），超出返回 `429`；相同类型与参数的未完成作业复用同一 ID。`extract` 默认拒绝回环、内网与保留地址（`NEWS_ALLOW_PRIVATE_URLS=1` 可放开）；`fetch_html` 通过自定义 `HTTPRedirectHandler` 对每个重定向目标复用同一校验，默认还以 `allow_browser=False` 禁用浏览器回退（`NEWS_EXTRACT_ALLOW_BROWSER=1` 可放开），避免页面 JS 绕过地址限制。上述限制仍不能替代 API Key。已完成作业保留 30 天后自动清理。未设置 `NEWS_API_KEY` 时默认开放（仅提示 warning）；设置 `NEWS_REQUIRE_AUTH=1` 后行为是"未配置 key 则业务请求一律 401，已配置 key 时按 key 校验"（401 带 `WWW-Authenticate`，`/v1/health`、`/docs`、openapi 与根路径始终开放）。错误响应统一为 `{"error": {"code", "status": <HTTP 码>, "message", "details"?}}`，参数校验错误为 422 且带 `details`。`docker compose` 通过白名单透传 API 变量，需在 `.env` 或 shell 中设置后生效。
+设置 `NEWS_API_KEY` 后，除 `/v1/health` 与文档外都需 `X-API-Key` 或 `Authorization: Bearer <key>`。作业状态为 `queued`/`running`/`succeeded`/`failed`，单进程执行，避免 SQLite 并发写冲突。排队 + 运行中的作业上限为 `NEWS_MAX_PENDING_JOBS`（默认 50），超出返回 `429`；相同类型与参数的未完成作业复用同一 ID。`extract` 指定 `source` 时要求 URL 及最终跳转地址的域名属于该站点配置声明的源站（同注册域名的子域名放行）（`list_url`/`list_urls`/`api`/`datastore`/`base_url`/`url_template`/`detail_url`），否则拒绝写入；`extract` 默认拒绝回环、内网与保留地址（`NEWS_ALLOW_PRIVATE_URLS=1` 可放开）；`fetch_html` 通过自定义 `HTTPRedirectHandler` 对每个重定向目标复用同一校验，默认还以 `allow_browser=False` 禁用浏览器回退（`NEWS_EXTRACT_ALLOW_BROWSER=1` 可放开），避免页面 JS 绕过地址限制。上述限制仍不能替代 API Key。已完成作业保留 30 天后自动清理。未设置 `NEWS_API_KEY` 时默认开放（仅提示 warning）；设置 `NEWS_REQUIRE_AUTH=1` 后行为是"未配置 key 则业务请求一律 401，已配置 key 时按 key 校验"（401 带 `WWW-Authenticate`，`/v1/health`、`/docs`、openapi 与根路径始终开放）。错误响应统一为 `{"error": {"code", "status": <HTTP 码>, "message", "details"?}}`，参数校验错误为 422 且带 `details`。`docker compose` 通过白名单透传 API 变量，需在 `.env` 或 shell 中设置后生效。
 
 ---
 
@@ -322,7 +322,7 @@ result = extract_article("https://example.com/article.html", GeneralNewsExtracto
 
 未配置 `render: true` 时，列表页解析为空会自动用 Chrome 渲染一次，并基于渲染后的 DOM 重新解析与继续翻页。自动分页在页内按 URL 去重；`test` 命令输出页数与停止原因（`cutoff`/`known_pages`/`no_next`/`max_pages`/`empty`/`fetch_failed`/`done`）。实现入口：`collect_list_entries_detailed(source, *, cutoff=None, known_urls=None) -> dict`，返回 `items/pages/page_urls/stop_reason`；`collect_list_entries` 保留旧返回类型。
 
-自动分页会为列表页启用 SSRF 地址白名单：配置的 `list_url`/`list_urls` 是唯一可信目标，且要求 scheme + host + port 完全一致；其他目标必须是公网地址，并且只允许 http 80 / https 443 端口。指向配置主机其他端口的链接会被拒绝；同端口无法按路径区分，配置主机本身视为可信。带地址校验的列表页请求为直连（不读取 `HTTP(S)_PROXY`）；文章详情页同样校验 http(s) 与地址策略，无环境代理时保持连接层钉扎，配置了对应 scheme 代理时走代理（代理路径残余 DNS rebinding 风险由出口策略兜底）。管理接口录入的站点在运行期还会强制公网解析，防 DNS rebinding。浏览器回退时每个请求（含 WebSocket）都会重新校验，但 Playwright 自行解析 DNS，无法像 HTTP 路径那样在连接层钉扎 IP，残余 DNS rebinding 风险需由出口网络策略兜底。
+自动分页会为列表页启用 SSRF 地址白名单：配置的 `list_url`/`list_urls` 是唯一可信目标，且要求 scheme + host + port 完全一致；其他目标必须是公网地址，并且只允许 http 80 / https 443 端口。指向配置主机其他端口的链接会被拒绝；同端口无法按路径区分，配置主机本身视为可信。带地址校验的列表页请求为直连（不读取 `HTTP(S)_PROXY`）；文章详情页同样校验 http(s) 与地址策略，并按每一跳判断是否经代理：命中环境代理的跳走代理（代理路径残余 DNS rebinding 风险由出口策略兜底），未命中代理的跳（含重定向后落到 `NO_PROXY` 或该 scheme 无代理的目标）仍走连接层钉扎校验真实 IP。管理接口录入的站点在运行期还会强制公网解析，防 DNS rebinding。浏览器回退时每个请求（含 WebSocket）都会重新校验，但 Playwright 自行解析 DNS，无法像 HTTP 路径那样在连接层钉扎 IP，残余 DNS rebinding 风险需由出口网络策略兜底。
 
 ### 接口型源
 
@@ -330,17 +330,17 @@ result = extract_article("https://example.com/article.html", GeneralNewsExtracto
 
 ```json
 "api": {
-  "url": "https://shpolicy.ssme.sh.gov.cn/governmentCloudApi/chatSNet/policyDoc",
+  "url": "https://api.example.com/news/list",
   "method": "POST",
-  "payload": {"area": "上海市", "newsCategory": null},
-  "headers": {"Referer": "https://shpolicy.ssme.sh.gov.cn/knowledge/"},
-  "items_path": "data.respData.dataList",
-  "total_path": "data.respData.total",
+  "payload": {"category": "politics", "region": null},
+  "headers": {"Referer": "https://www.example.com/news/"},
+  "items_path": "data.items",
+  "total_path": "data.total",
   "page_param": "pageNum",
   "page_size_param": "pageSize",
   "page_size": 100,
-  "url_field": "originalURL",
-  "title_field": "name",
+  "url_field": "url",
+  "title_field": "title",
   "date_field": "publishTime",
   "content_field": "content"
 }
@@ -361,24 +361,24 @@ result = extract_article("https://example.com/article.html", GeneralNewsExtracto
 
 ~~~json
 "datastore": {
-  "url": "http://kjt.shandong.gov.cn/module/web/jpage/dataproxy.jsp",
+  "url": "http://www.example.com/module/web/jpage/dataproxy.jsp",
   "params": {
     "col": "1",
-    "webid": "73",
-    "path": "http://kjt.shandong.gov.cn/",
-    "columnid": "359318",
+    "webid": "1001",
+    "path": "http://www.example.com/",
+    "columnid": "100001",
     "sourceContentType": "3",
-    "unitid": "764209",
-    "webname": "山东省科学技术厅",
+    "unitid": "100002",
+    "webname": "示例站点",
     "permissiontype": "0"
   },
   "page_size": 25,
-  "total": 3505,
-  "max_pages": 141
+  "total": 1000,
+  "max_pages": 40
 }
 ~~~
 
-字段：url 必填；base_url 默认取 url 的 origin；method 默认 POST（只接受 GET/POST）；params 会与 startrecord/endrecord/perpage 一起拼到 URL；payload 为 POST 表单 body（如 jQuery jpage 的 ajaxParam），设为对象后按 application/x-www-form-urlencoded 发送；headers 为附加请求头（dataproxy 常需 Referer/Origin）；legacy_ssl 允许旧式 TLS 重协商；page_size 默认 25（范围 1–500）；total 默认 0（0 表示从 total_regex 读取）；max_pages 默认 0（0 表示按 total/page_size 计算，缺 total 时最多 50 页，硬上限 500）；start_record_param/end_record_param/per_page_param 默认分别为 startrecord/endrecord/perpage；record_regex 默认匹配 record/CDATA；total_regex 默认匹配 totalrecord 数字；item_xpath 默认 //li；stop_when_older_than_cutoff 默认 true；stop_after_known_pages 默认 0。停止原因与 HTML/API 分页一致。
+字段：url 必填；base_url 默认取 url 的 origin；method 默认 POST（只接受 GET/POST）；params 会与 startrecord/endrecord/perpage 一起拼到 URL；payload 为 POST 表单 body（如 jQuery jpage 的 ajaxParam），设为对象后按 application/x-www-form-urlencoded 发送；headers 为附加请求头（dataproxy 常需 Referer/Origin）；legacy_ssl 允许旧式 TLS 重协商；page_size 默认 25（范围 1–500）；total 默认 0（0 表示从 total_regex 读取）；max_pages 默认 0（0 表示不限页数，按已消费记录数达到 total 停止；缺 total 时最多 50 页，硬上限 500）；start_record_param/end_record_param/per_page_param 默认分别为 startrecord/endrecord/perpage；record_regex 默认匹配 record/CDATA；total_regex 默认匹配 totalrecord 数字；item_xpath 默认 //li；stop_when_older_than_cutoff 默认 true；stop_after_known_pages 默认 0。停止原因与 HTML/API 分页一致。
 
 ### 项目申报列表
 
@@ -392,12 +392,12 @@ result = extract_article("https://example.com/article.html", GeneralNewsExtracto
 
 ```json
 {
-  "name": "svc20_stcsm",
-  "list_url": "https://svc20.stcsm.sh.gov.cn/project",
+  "name": "example_project",
+  "list_url": "https://www.example.com/project",
   "listing_type": "project_application",
-  "item_xpath": "//tr[contains(@class,'ant-table-row')]",
-  "title_xpath": ".//a[contains(@class,'detailLink')]",
-  "url_xpath": ".//a[contains(@class,'detailLink')]/@href",
+  "item_xpath": "//tr[contains(@class,'project-row')]",
+  "title_xpath": ".//a[contains(@class,'detail-link')]",
+  "url_xpath": ".//a[contains(@class,'detail-link')]/@href",
   "deadline_xpath": "./td[2]",
   "deadline_format": "%Y-%m-%d %H:%M:%S",
   "project_status_xpath": "./td[3]",
@@ -490,9 +490,9 @@ CREATE TABLE IF NOT EXISTS crawl_jobs (
 );
 ```
 
-索引：`source`、`status`、`publish_time`、`article_id`（唯一），以及六条查询性能覆盖索引：`(status, publish_time DESC, source, url)`、`(status, updated_at DESC, source, url)` 供列表分页、`(source, publish_time DESC, updated_at DESC, timezone, status)` 供 `/v1/sources` 聚合、`publish_time_utc` 供真实时刻过滤、`deadline` 供项目申报截止时间过滤/排序、`(source, content_hash)` 供同站点内容指纹去重；`crawl_jobs` 的 `status`、`created_at`、`(type, payload, status)` 去重索引。
+索引：`source`、`status`、`publish_time`、`article_id`（唯一），以及七条查询性能覆盖索引：`(status, publish_time DESC, source, url)`、`(status, updated_at DESC, source, url)` 供列表分页、`(source, publish_time DESC, updated_at DESC, timezone, status)` 供 `/v1/sources` 聚合、`publish_time_utc` 供真实时刻过滤、`deadline` 供项目申报截止时间过滤/排序、`(source, content_hash)` 供同站点内容指纹去重、`content_hash` 部分索引（`WHERE content_hash IS NULL AND content IS NOT NULL AND content <> ''`）供启动时指纹缺口检查；`crawl_jobs` 的 `status`、`created_at`、`(type, payload, status)` 去重索引。
 
-旧库升级由 `init_db()` 按 `PRAGMA user_version` 一次性迁移（当前 `SCHEMA_VERSION = 11`，在 `BEGIN IMMEDIATE` 事务内）：`ALTER TABLE` 补 `article_id`、`timezone`、v4 的 `raw_content`（只补列，原文已不可得，历史行不回填）、v5 的 `content_length`（补列后按 `length(content)` 回填 NULL 行）、v6 的 `publish_time_utc`（补列后按每行 `timezone` 换算 UTC 回填，供混时区按真实时刻过滤）、v7 的 `publish_time_source`/`publish_time_raw`/`list_publish_time`/`title_source`（只补列，历史行为 NULL）、v8 的 `deadline`/`deadline_raw`/`project_status`（只补列，新闻站点为 NULL）、v9 的 `body_html`（只补列，历史行用 `backfill_body_html.py` 回填）、v10 的 `article_archives` 归档索引表（随 `SCHEMA_SQL` 建表，老库启动时同样 `CREATE TABLE IF NOT EXISTS`，历史文章的原文快照用 `backfill_archives.py` 补）与 v11 的 `content_hash`（补列后按行内标题与正文回填，空正文保持 NULL，短正文且无标题无法生成指纹的行写空串标记已计算；历史库里的重复行/错误页行用 `dedupe_articles.py --apply` 清理），按 rowid 键集分页（每批 2000 行）回填 `article_id`，不边读游标边 UPDATE 同表；再补建唯一索引、去重索引与六条性能覆盖索引（`CREATE INDEX IF NOT EXISTS`，写在 `_PERFORMANCE_INDEX_SQL` 并由迁移事务执行，老库升级与新建库结果一致；`SCHEMA_SQL` 里不放这些，因为 `executescript` 会隐式提交，DDL 会落到 `BEGIN IMMEDIATE` 之外）。迁移早退条件校验十四列齐全且 `required_indexes`（六条性能索引 + `idx_articles_article_id` + `idx_crawl_jobs_dedupe`）齐全，完成后置 `user_version`，后续启动直接跳过。首次切换到 `journal_mode=WAL` 前先读当前模式，已是 WAL 则跳过，并对并发首启做短重试（该 PRAGMA 不受 `busy_timeout` 保护）。`crawl_jobs` 中已完成的作业由 `JobManager.start()` 清理 30 天前的记录。
+旧库升级由 `init_db()` 按 `PRAGMA user_version` 一次性迁移（当前 `SCHEMA_VERSION = 12`，在 `BEGIN IMMEDIATE` 事务内）：`ALTER TABLE` 补 `article_id`、`timezone`、v4 的 `raw_content`（只补列，原文已不可得，历史行不回填）、v5 的 `content_length`（补列后按 `length(content)` 回填 NULL 行）、v6 的 `publish_time_utc`（补列后按每行 `timezone` 换算 UTC 回填，供混时区按真实时刻过滤）、v7 的 `publish_time_source`/`publish_time_raw`/`list_publish_time`/`title_source`（只补列，历史行为 NULL）、v8 的 `deadline`/`deadline_raw`/`project_status`（只补列，新闻站点为 NULL）、v9 的 `body_html`（只补列，历史行用 `backfill_body_html.py` 回填）、v10 的 `article_archives` 归档索引表（随 `SCHEMA_SQL` 建表，老库启动时同样 `CREATE TABLE IF NOT EXISTS`，历史文章的原文快照用 `backfill_archives.py` 补）与 v11 的 `content_hash`（补列后按行内标题与正文回填，空正文保持 NULL，短正文且无标题无法生成指纹的行写空串标记已计算；历史库里的重复行/错误页行用 `dedupe_articles.py --apply` 清理）与 v12 的指纹一致性修复（迁移时一次性校验非空 `content_hash` 是否与当前正文/标题一致、不一致则重算，并创建触发器 `trg_articles_content_hash_sync`：任何写入者改了 `content` 却没同步 `content_hash` 时把指纹清回 NULL，回到缺口回填路径；用于防止旧版程序接管已迁移库后留下过期指纹把不同正文误判为重复；短正文的指纹包含标题，标题变化同样会触发指纹失效），按 rowid 键集分页（每批 2000 行）回填 `article_id`，不边读游标边 UPDATE 同表；再补建唯一索引、去重索引与七条性能覆盖索引（`CREATE INDEX IF NOT EXISTS`，写在 `_PERFORMANCE_INDEX_SQL` 并由迁移事务执行，老库升级与新建库结果一致；`SCHEMA_SQL` 里不放这些，因为 `executescript` 会隐式提交，DDL 会落到 `BEGIN IMMEDIATE` 之外）。迁移早退条件校验十四列齐全、`required_indexes`（七条性能索引 + `idx_articles_article_id` + `idx_crawl_jobs_dedupe`）、触发器 `trg_articles_content_hash_sync` 存在且不存在指纹缺口，完成后置 `user_version`，后续启动直接跳过。首次切换到 `journal_mode=WAL` 前先读当前模式，已是 WAL 则跳过，并对并发首启做短重试（该 PRAGMA 不受 `busy_timeout` 保护）。`crawl_jobs` 中已完成的作业由 `JobManager.start()` 清理 30 天前的记录；`JobManager._cleanup_finished()` 同时调用 `article_archive.prune_expired_archives()` 把过期原文快照移入 `archive_trash/`，使只有 API 作业的部署也能兑现 365 天保留期。
 
 ### 7.2 status 语义
 
@@ -507,7 +507,7 @@ CREATE TABLE IF NOT EXISTS crawl_jobs (
 
 > `listing_type=project_application` 的站点按`deadline`（截止时间）判断是否超出窗口：截止时间早于窗口起点的条目记 `old`；详情页抓不到正文时按 `content_required` 决定记 `ok`（默认，列表字段完整）还是 `no_content`/`error`。
 
-> 内容去重（v11）：`content_hash_for(title, content)` 对正文做 `clean_text` 后取 sha256（正文短于 `MIN_CONTENT_LENGTH` 时把标题一并纳入，避免不同文章的短占位文本误判重复）。`process_entry` 入库前用 `find_duplicate_target` 查找同 `source` 下 `status='ok'` 且 `content_hash` 相同的行：规范行固定为 rowid 最小的一条，其余 URL 照常保存正文但记 `duplicate`、`error='内容与 <规范行 URL> 重复'`，不重复归档；`--force` 重抓老库中已存在的多份重复行会稳定收敛到最早入库的那条。`duplicate` 计入 `run_exit_code` 的有效产出，不计入失败。API extract 作业（`news_api/tasks.py` 的 `execute_extract`）同样调用 `find_duplicate_target`，命中时写 `duplicate` 且不归档。迁移的早退条件额外检查是否存在「正文非空但 `content_hash` 为 NULL」的行，有则继续执行回填（回填后无法生成指纹的行写空串，不会让缺口永久为真、每次启动重跑全表回填）。
+> 内容去重（v11）：`content_hash_for(title, content)` 对正文做 `clean_text` 后取 sha256（正文短于 `MIN_CONTENT_LENGTH` 时把标题一并纳入，避免不同文章的短占位文本误判重复）。`process_entry` 与 `execute_extract` 在同一个 `BEGIN IMMEDIATE` 写事务（`write_transaction`）内完成「查找同 `source` 下 `status='ok'` 且 `content_hash` 相同的规范行 → UPSERT」：规范行固定为 rowid 最小的一条，其余 URL 照常保存正文但记 `duplicate`、`error='内容与 <规范行 URL> 重复'`，不重复归档；`--force` 重抓老库中已存在的多份重复行会稳定收敛到最早入库的那条。`duplicate` 计入 `run_exit_code` 的有效产出，不计入失败。API extract 作业（`news_api/tasks.py` 的 `execute_extract`）同样调用 `find_duplicate_target`，命中时写 `duplicate` 且不归档；指定 `source` 时要求 URL（及重定向后的最终地址）的域名属于该站点配置声明的源站（同注册域名的子域名放行），否则拒绝写入，避免任意 URL 以站点名义写成 `ok` 行影响正式采集可见性。迁移的早退条件额外检查是否存在「正文非空但 `content_hash` 为 NULL」的行（由部分索引 `idx_articles_content_hash_gap` 支撑，不再全表扫描），有则继续执行回填（回填后无法生成指纹的行写空串，不会让缺口永久为真、每次启动重跑全表回填）。
 > 错误页识别：`url_extract.content_is_error_page(title, content)` 只在正文不超过 300 字时判定（短标题/短正文命中 `404 Not Found`、`403 Forbidden`、`网页不存在` 等模式），长文章里引用这些字样不算；`extract_from_html` 命中时直接返回 `None`（不触发浏览器回退），`process_entry` 对接口型源的随条目正文同样检查，命中记 `no_content`（`error=ERROR_PAGE_MESSAGE='页面为错误页（HTTP 200 返回错误页）'`，不写错误页的 `title` 以免覆盖已入库的正常标题）。裸 `404`/`Not Found` 标题只有正文也像错误提示时才判错误页。
 
 ### 7.3 注意事项
@@ -709,19 +709,20 @@ curl http://localhost:8000/v1/health
 | `regression/test_body_html.py` | 1 个用例：GNE `with_body_html=True` 保留正文里的实体文本，不把 `&lt;div&gt;`/`&lt;script&gt;`/`&lt;b` 还原成真标签 |
 | `regression/test_html_sanitize.py` | 8 个用例：白名单结构、脚本/样式子树、事件属性与内联样式、可执行 URL、相对链接补全、裸文本转义、空值 |
 | `regression/test_article_archive.py` | 17 个用例：gzip 快照与索引写入、同内容去重、不同内容/不同 kind 各留一条、解压读取、过期快照移入 trash、索引缺失时保留快照、索引 commit 失败回滚后不留孤儿 .gz、prune 删索引失败时把文件搬回原位、`article_id` 路径穿越（`../escape`/`a/b`/空串/NUL/超长）被拒、`Content-Disposition` 对非 ASCII 文件名 latin-1 安全且 `filename*` 可解码、同名 fallback 不重复、zlib 损坏与权限错误区分、sidecar 写失败不留半截、init_db 建表 |
-| `regression/test_time_extractor.py` | 34 个用例：标签日期优先于正文、XPath 元素/字符串/多值、多日期按文本位置取最早、无效 ISO 候选跳过、脚本与页脚排除、兄弟/嵌套行内节点拼接、块级边界、表格单元格（`td`/`th`）标签日期与不跨 `<tr>`、停止词、dateUpdate 兜底、拆分年份重建 |
+| `regression/test_time_extractor.py` | 37 个用例：标签日期优先于正文、XPath 元素/字符串/多值、多日期按文本位置取最早、无效 ISO 候选跳过、脚本与页脚排除、兄弟/嵌套行内节点拼接、块级边界、表格单元格（`td`/`th`）标签日期与不跨 `<tr>`、停止词、dateUpdate 兜底、拆分年份重建 |
 | `regression/test_parse_datetime.py` | 16 个用例：中文/数字/相对日期、ISO 偏移、未来日期与年份调整、reference_year 指定年份、无年份日期按基准年补齐、跨年无年份日期取最近合法年份、闰日落非闰年返回 None |
 | `regression/test_publish_source.py` | 9 个用例：GNE 内部来源映射到落库值、视频页 meta 来源标记、`clean_title()` 清掉标题里的字面量 HTML 标签（`<br>`/`<BR/>`/`<b>`/`<p>`）且不误伤 `a < b > c` 这类普通文本、带长 `style` 属性的标签整段删除不留半截开标签、纯文本标题原样保留、单字母标签只在成对/带属性/自闭合/孤立结束这几种无歧义写法下清除（`A <B> C` 保留）、`parse_list_items` 清洗属性标题、`process_entry` 清洗详情标题 |
 | `regression/test_body_xpath.py` | 21 个用例：默认密度算法被诱饵长文本带偏、指定 `article_body_xpath` 选中真正文、未命中时回退整页 `//body` 不抛异常、`extract_from_html` 透传与缺省空串、`load_config` 保留合法值、非法 `//div[` 与 `string(...)` 被忽略并告警、`process_entry` 与 API extract 作业转发、`news_crawler.extract_article` 直调转发、`url_extract.extract_article` 真实 GNE 端到端、浏览器回退第二次 extract 带 `body_xpath`、`_resolve_body` 对属性/文本表达式/未命中/空容器回退 `//body` 且告警、命中容器正常使用、`load_source_xpaths` 读配置与缺配置、`backfill` 转发 `body_xpath` |
 | `regression/test_process_entry_dates.py` | 17 个用例：未来/超 skew 详情日期回退列表、跨 UTC 日期边界、无年份按列表年补齐、跨年无年份日期取上一年并保留时刻、跨年正方向（列表年末+详情次年）保留时刻、未来无年份日期按列表年补齐、无列表日期记 unknown_date、title_source 归一、skew 钳制、unknown_date 不覆盖旧来源 |
 | `regression/test_extract_job_dates.py` | 7 个用例：API extract 作业超 skew 回退库内列表日期、无年份兜底、跨年无年份取上一年、跨年正方向保留时刻、详情不可解析兜底、无列表日期记 unknown_date |
-| `regression/test_content_dedupe.py` | 26 个用例：错误页模式识别（常见错误页命中、长正文/正常文章不误判）、`extract_from_html` 遇错误页返回 `None` 且不触发渲染回退、内容指纹忽略空白/空正文无指纹/短正文需同标题/长正文不看标题、同站点第二份同内容记 `duplicate` 且不重复归档、重复行重跑 skip 且规范行被删后重新抓取升级为 `ok`、`--force` 重抓按 rowid 收敛到最早行、不同内容/跨站点/短正文不同标题不去重、详情页与接口随条目正文错误页记 `no_content`、`save_article` 自动计算指纹、v10→v11 迁移补 `content_hash` 列与索引并回填、`run_exit_code` 把 `duplicate` 计入有效产出、`dedupe_articles.py` dry-run 只读不写入（v10 库字节不变）/ `--apply` 清理重复与错误页行且幂等、多条相同错误页行全部改 `no_content` 而非 `duplicate`、错误页重抓不覆盖已有正常标题、API extract 作业遇同内容规范行记 `duplicate` 且不归档、v11 库缺指纹行在 `init_db` 时补回填、裸 `404` 标题不误判正常短文（含正文仅出现「错误/不存在」的短文）、短正文且无标题的行回填后不保留指纹缺口（后续 `init_db` 不重跑回填） |
+| `regression/test_content_dedupe.py` | 28 个用例：错误页模式识别（常见错误页命中、长正文/正常文章不误判）、`extract_from_html` 遇错误页返回 `None` 且不触发渲染回退、内容指纹忽略空白/空正文无指纹/短正文需同标题/长正文不看标题、同站点第二份同内容记 `duplicate` 且不重复归档、重复行重跑 skip 且规范行被删后重新抓取升级为 `ok`、`--force` 重抓按 rowid 收敛到最早行、不同内容/跨站点/短正文不同标题不去重、详情页与接口随条目正文错误页记 `no_content`、`save_article` 自动计算指纹、v10→v11 迁移补 `content_hash` 列与索引并回填、`run_exit_code` 把 `duplicate` 计入有效产出、`dedupe_articles.py` dry-run 只读不写入（v10 库字节不变）/ `--apply` 清理重复与错误页行且幂等、多条相同错误页行全部改 `no_content` 而非 `duplicate`、错误页重抓不覆盖已有正常标题、API extract 作业遇同内容规范行记 `duplicate` 且不归档、v11 库缺指纹行在 `init_db` 时补回填、裸 `404` 标题不误判正常短文（含正文仅出现「错误/不存在」的短文）、短正文且无标题的行回填后不保留指纹缺口（后续 `init_db` 不重跑回填） |
+| `regression/test_v12_hardening.py` | 10 个用例：v12 触发器在旧版写入者改正文未同步指纹时清 NULL 并在 `init_db` 重算、v11 过期指纹迁移一次性修复、`write_transaction` 双连接串行化与异常回滚、extract 指定 source 时拒绝异站 URL 与重定向后的异站主机、同主机 http→https 放行、`JobManager._cleanup_finished` 调用归档过期清理 |
 | `regression/test_project_application.py` | 65 个用例：`listing_type` 默认值/非法值回退、`deadline_xpath`/`project_status_xpath` 解析且不把截止时间当发布时间、详情缺失或登录墙短正文仍存列表字段（标题取列表标题、`title_source=list_title`）、`content_required=true` 走 `no_content`、截止时间早于窗口记 `old`、v7→v8 迁移补三列、deadline 不回退发布时间、不可解析截止时间保留原文、项目 `old` 行二次运行 skip、`--force` 仍抓详情、长正文成功入库、`content_required` 字符串值归一、deadline 过滤与排序、已入库 `ok`/`old` 行刷新列表字段（`title`/`list_title`/延期/截止/不可解析清空）且不抓详情、`old` 恢复 `ok` 且 `content_required=true` 时继续抓正文、新闻切项目清空 `publish_time*`、无年份未来截止保留当年、无年份 `deadline_format` 按基准年补齐、闰日隔两年取最近合法年、deadline 边界按站点墙钟、无分隔符 `deadline_format`（`%m%d`）按基准年补齐、已截止状态把无年份截止约束到过去、`content_required` 由 false 改 true 后 `ok` 行按正文缺失重抓、已截止状态下闰日回看四年、旧新闻行刷新时补写 `title_source=list_title`、已截止状态文本含内部空白（半角/全角空格、NBSP）时仍按过去方向解析、已截止时截止时间须落在列表发布日期与抓取时刻之间（区间无候选保留原文）、公告发布当天截止仍能解析、候选年份覆盖抓取时刻上界（发布日期距抓取超过三年）、配置 `date_xpath` 的项目行把列表发布日期写入 `publish_time`/`publish_time_utc`/`list_publish_time` 且不影响 `deadline`、未配置 `date_xpath` 时 `publish_time` 保持空、增量刷新改写列表发布日期且不抓详情、列表日期本次不可解析时保留旧发布日期、正文重试期间（首轮 `no_content` + 次轮列表日期降级）不抹掉已保留的列表发布日期、日期值不变但来源为历史详情来源时刷新归一为 `list`、列表日期降级沿用非 `list` 旧值时会记 WARNING（未变化的行不重复告警）、没有任何可沿用的本地墙钟时连同来源/原文/`list_publish_time` 一并清空、`publish_time` 为空而 `publish_time_utc` 有值的脏行不会被当成本地墙钟写回、行内 `timezone` 为空时已有 `publish_time_utc` 直接沿用且不写回时区（幂等 skip）、行内既无时区也无 UTC 时按站点配置换算并记 WARNING 且不写回时区（猜出的 UTC 下一轮被沿用、幂等 skip）、站点配置缺 `timezone`（空串）时改用行内时区换算并记 WARNING 且不清空行内已知时区（未变化的行不重复告警、端到端经 `process_entry` 接线仍按行内时区换算）、`load_config` 把站点空串/非法 `timezone` 归一为顶层时区（缺失/非法值同样回退并告警）、端到端用 `parse_list_items` + `process_entry` 验证墙钟格式化与 UTC 换算使用同一时区、行内 `timezone` 为历史非法值（如 `Asia/Shangha`）时刷新按归一值换算并把合法名写回（只修一次、幂等 skip；接受本次列表日期与沿用旧墙钟两条分支都覆盖）、`should_skip_stored` 对 `old` 行的非法行内时区按归一值判窗口（不回落运行环境时区）、行内时区首尾带空白时同样写回一次合法名、纯空白归一成 NULL（不污染时区分组）、列表日期与旧值完全相同时脏时区仍能靠时区判定单独触发一次写回、正文重试保留旧发布时间时不覆盖行内时区（`publish_time`/`publish_time_utc`/`timezone` 三字段一致、下一轮按行内时区换算） |
 | `regression/test_scheduler.py` | 16 个用例：时间点解析（排序/去重/非法值）、下一触发点（首班前/两班间/末班后/整点边界）、抓取命令拼装、文件锁互斥与释放后重用、`--once` 在锁占用时跳过、抓取成功才触发分析、抓取失败不触发分析、非法 INSIGHT_URL 只记日志、停止信号终止抓取子进程（含 terminate 超时后 kill）、`execute_once` 把 stop 事件传给等待函数；另有 `test_run_exit_code.py` 覆盖“全部失败/没有新文章/正文全部不可用”的退出码与 `fetch_failed` 计数 |
 | `regression/test_pagination.py` | 40 个用例：模板分页按截止日期停止、模板生成后续页、max_pages 含首页语义、last_url_xpath 多候选取最大页码、跟随 onclick/忽略 # 锚点、渲染后 DOM 找下一页、未知日期不触发 cutoff、已入库页连续早停、旧 list_urls 行为、非法 mode 回退、固定列表忽略 max_pages/分页配置/cutoff、固定页抓取失败不误报、固定列表全空报 empty、置顶旧文不提前停、next XPath 无 href 文本忽略、next XPath 属性 onclick 解析（含 JavaScript: 前缀）、模板缺 {page} 回退、collect_list_entries 包装、分页 URL SSRF 校验（可信内网主机/可信主机 DNS 解析出的内网 IP/公网 IP/未信任私网拒绝）、连接层 IP 字面量保留 scheme+port（`_PinnedHTTPConnection`/`_PinnedHTTPSConnection` 的 `connect` 真实路径）、可信端点 DNS 失败冷却后重试、列表抓取确实收到 validator |
 | `regression/test_title_fallback.py` | 24 个用例：`_looks_like_site_name` 的站点名词表命中、带空格分隔符（减号/竖线/下划线）以及双连字符、方头括号的真标题不判为站点名、超长文本不判为站点名、含 hint 词但词不在结尾的真标题（如“关于XX平台建设的通知”）不判为站点名；`extract_by_sole_heading` 兜底在唯一 h1 时替换站点名 `<title>`（`title_source` 仍为 `gne_default`）、无 h1/多 h1/h1 本身像站点名/h1 短于 8 字时保持站点名、`<title>` 是真标题时不覆盖、`og:title` 与配置的 `article_title_xpath` 优先级高于该兜底、`display:none` 的隐藏 h1（含祖先容器隐藏、style 空白为制表符/换行）与 `<template>`/`<noscript>` 里的模板 h1 不计入唯一性；祖先 visibility:hidden + h1 visibility:visible 时该 h1 仍算可见候选（与另一个栏目标题并存时宁可不猜）、display:none 祖先优先于 h1 的 visibility:visible、站名判断用未切分的原始 <title>（「关于启用申报平台 - 某某官网」不会被切成「关于启用申报平台」后误判成站点名）；端到端经 `GeneralNewsExtractor()` 验证同样行为 |
-| `regression/test_datastore_and_container.py` | 14 个用例：datastore 配置归一（默认值、非法 method 回退 POST、分页参数 URL）、首页 CDATA 解析与 dataproxy 翻页（3 条/2 页/done）、POST 表单 payload 透传、首页 cutoff 早停、空记录 empty、container 模式多段正文/图片/跳过脚本、GNE 无正文时容器兜底、extract_article/process_entry/tasks 透传 body_mode、load_config 校验 container 与缺 body_xpath |
-| `regression/test_eo_bot.py` | 4 个用例：EO_Bot 挑战页解出 `__tst_status=<三数之和>#; EO_Bot_Ssid=<sid>`、正常页面返回 None、缺少 session 常量返回 None、`fetch_html` 首次挑战后携带 Cookie 重试并拿到真实页面 |
+| `regression/test_datastore_and_container.py` | 23 个用例：datastore 配置归一（默认值、非法 method 回退 POST、分页参数 URL）、首页 CDATA 解析与 dataproxy 翻页（3 条/2 页/done）、POST 表单 payload 透传、首页 cutoff 早停、空记录 empty、container 模式多段正文/图片/跳过脚本、GNE 无正文时容器兜底、extract_article/process_entry/tasks 透传 body_mode、load_config 校验 container 与缺 body_xpath |
+| `regression/test_eo_bot.py` | 5 个用例：EO_Bot 挑战页解出 `__tst_status=<三数之和>#; EO_Bot_Ssid=<sid>`、正常页面返回 None、缺少 session 常量返回 None、`fetch_html` 首次挑战后携带 Cookie 重试并拿到真实页面 |
 | `regression/test_api_source.py` | 55 个用例：接口型源采集（含 `api.html_path` 的 HTML 片段解析、空片段停止与配置归一、`api.item_path` 的嵌套 source 解包、`api.root_array` 顶层数组、`api.detail_url` 详情补正文、`id=0` 作为有效 ID 的 url_template/detail_url）（条目带正文与日期、total 用尽/不足一页/cutoff/known_pages/max_pages 五种停止原因、抓取失败 stop_reason、items_path 非数组、url_template 兜底、无 url 跳过、畸形条目链接（`https://[broken/p`，`urlsplit` 抛 `ValueError`）只告警跳过而不中断整页采集、跨页去重、相对链接按 `api.url` 的 origin 补全（显式 `base_url` 可覆盖）、早停判断用去重前的本页条目（`page_items`）而非 `fresh_items`、GET 不发请求体、delay 只在两次请求之间等待且末页不等、`fetch_json` 收到以 `api.url` 为锚点的 `url_validator`）、`_api_settings` 归一（默认值与覆盖、无 api 返回 None、非法 method 回退 POST、`_dig` 列表下标、`_html_to_text` 段落与图片/剔 script·style/表格单元格换行、`_decode_bytes` 的 GBK 回退·meta 嗅探·声明 charset 解不开时记 INFO 日志）、传输层（跨 origin 重定向剥掉 Cookie/Authorization 但保留 `X-Trace`、同源重定向保留凭据、校验器拒绝时在跟随之前抛错、传 `url_validator` 时装 `ProxyHandler`+`_ValidatingRedirectHandler`+`_PinnedHTTPSHandler`+`_PinnedHTTPHandler`、不传时只装 `HTTPSHandler`）、`process_entry` 自带正文跳过详情抓取（`title_source=api_field`）与无正文仍抓详情、`load_config` 归一接口型源（timezone 空串→Asia/Shanghai、method 小写→POST）与 api+项目申报模式告警、纯新闻源不告警 |
 
 运行方式：`python -X utf8 -m unittest discover -s regression -t . -p "test_*.py" -v`（约 15 秒，无需网络）。
@@ -822,7 +823,7 @@ docker compose run --rm crawler test --config sources.local.json --limit 2
 
 ### 12.4 共享接口约定
 
-- `fetch_html(url, *, url_validator: Callable[[str], None] | None = None, pin_connection: bool = True) -> str`：失败时抛出异常；只接受 http/https；请求带 `Accept-Encoding: gzip` 并解压，遇到 br 等无法解码的编码抛 `UnsupportedContentEncoding`；传入 `url_validator` 时会先校验初始 URL，每次 HTTP 重定向也先用新 URL 调用它，抛异常即中断重定向；`pin_connection=False` 仅在环境配置了对应 scheme 代理时走代理（无代理仍钉扎连接 IP）；
+- `fetch_html(url, *, url_validator: Callable[[str], None] | None = None, pin_connection: bool = True) -> str`：失败时抛出异常；只接受 http/https；请求带 `Accept-Encoding: gzip` 并解压，遇到 br 等无法解码的编码抛 `UnsupportedContentEncoding`；传入 `url_validator` 时会先校验初始 URL，每次 HTTP 重定向也先用新 URL 调用它，抛异常即中断重定向；`pin_connection=True` 禁用环境代理并钉扎每一跳连接 IP；`pin_connection=False` 保留环境代理并逐跳判断：命中代理的跳走代理，未命中代理的跳（含重定向后的目标）仍钉扎连接 IP；
 - `fetch_json(url: str, *, method: str = "GET", payload: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> Any`：接口型源专用 JSON 请求；`method` 决定请求方法（默认 GET），`payload` 非空时带 JSON body 并加 `Content-Type: application/json;charset=UTF-8`（两者独立，`method="GET"` 配 `payload` 会发出带 body 的 GET），复用 `fetch_html` 的 UA、总时限、解压体积上限与 `NEWS_INSECURE_SSL` 降级，响应编码与 `fetch_html` 共用 `_decode_bytes`；响应不是合法 JSON 时抛 `ValueError`；
 - `_api_settings(source: dict) -> dict[str, Any] | None`：把 `source["api"]` 归一成带默认值的配置，返回的 dict 带 `_API_NORMALIZED_FLAG`（幂等，`load_config` 与 `collect_list_entries_detailed` 各调一次不会重复告警）；`collect_list_entries_detailed` 检测到接口型源时直接返回 `_collect_api_entries(...)` 的结果（结构与 HTML 分页一致：`items`/`pages`/`page_urls`/`stop_reason`），不要用 `source.get("api")` 判断是否接口型；
 - `normalize_images(images, base_url) -> list[str]`：把 `//cdn/x.jpg` 等相对图片地址补全为绝对 URL，去重去空，并只保留 `http/https`（过滤 `data:`/`javascript:`/`ftp:`）；`/v1` 读取侧同样调用，历史行也会被归一化；

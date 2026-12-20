@@ -313,6 +313,26 @@ class TimeExtractorTest(unittest.TestCase):
         self.assertEqual(value, "2026-11-11 09:30")
         self.assertEqual(source, "labeled_text")
 
+    def test_labeled_date_across_window_boundary_is_not_truncated(self) -> None:
+        # 第二个标签在第一个标签后 486 字处，日期跨过 500 字窗口边界：
+        # 截断后的 2026-1 不能被当成完整日期返回，也不能退回到 meta 的旧日期。
+        html = (
+            "<html><head><meta itemprop='datePublished' content='2020-01-01'></head>"
+            "<body><p>发布时间：" + "x" * 486 + "发布时间：2026-11-11</p></body></html>"
+        )
+        value, source = TimeExtractor().extract_with_source(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
+        self.assertEqual(source, "labeled_text")
+
+    def test_labeled_date_at_480_chars_still_extracted(self) -> None:
+        html = (
+            "<html><body><p>" + "x" * 480 + "发布时间：2026-11-11</p>"
+            "</body></html>"
+        )
+        value, source = TimeExtractor().extract_with_source(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
+        self.assertEqual(source, "labeled_text")
+
     def test_labeled_date_does_not_cross_table_rows(self) -> None:
         # td 不再是块级边界后，必须保证不会跨 <tr> 把下一行日期当成发布时间。
         html = (

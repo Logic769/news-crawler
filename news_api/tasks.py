@@ -166,6 +166,14 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
                 f"留空表示 on_demand。已配置：{sorted(allowed)}"
             )
         source = requested_source
+        source_config = _source_config_for(settings, source, config)
+        if news_crawler.source_configured_origins(source_config) and not (
+            news_crawler.url_host_belongs_to_source(url, source_config)
+        ):
+            raise ValueError(
+                f"url={url!r} 不属于站点 {source!r} 配置的域名/源站；"
+                "请留空 source 以 on_demand 记录，或使用该站点配置中的地址"
+            )
     else:
         source = "on_demand"
     # extract 落库的墙钟/时区必须与该 URL 所属站点一致：source 为配置站点时用
@@ -196,6 +204,7 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
             )
         except (TypeError, ValueError):
             date_skew_days = 7
+        final_urls: list[str] = []
         result = url_extract.extract_article(
             url,
             GeneralNewsExtractor(),
@@ -206,6 +215,7 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
             publish_time_xpath=publish_time_xpath,
             body_xpath=body_xpath,
             body_mode=body_mode,
+            final_url_sink=final_urls,
         )
         if result is None:
             # 只标记错误：save_article 是部分更新，已有正文不会被清空。
@@ -217,6 +227,16 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
                 error="无法抓取或抽取正文",
             )
             raise RuntimeError("无法抓取或抽取正文，已记录为 error，可稍后重试")
+        final_url = final_urls[-1] if final_urls else (
+            str(result.get("_final_url") or url)
+        )
+        if requested_source and news_crawler.source_configured_origins(
+            source_config
+        ) and not news_crawler.url_host_belongs_to_source(final_url, source_config):
+            raise ValueError(
+                f"url={final_url!r} 最终跳转到的站点不属于 source={source!r}；"
+                "已拒绝以该站点名义写入"
+            )
 
         raw_content = str(result.get("content") or "").strip()
         publish_raw = news_crawler.clean_text(result.get("publish_time"))
@@ -326,40 +346,51 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
         source_html = str(result.get("_source_html") or "")
         cleaned_title = news_crawler.clean_title(result.get("title"))
         cleaned_content = news_crawler.clean_text(raw_content)
-        content_hash, canonical_url = news_crawler.find_duplicate_target(
-            conn, source, url, cleaned_title, cleaned_content
-        )
         archive_payload: str | None = source_html or None
         archive_kind = article_archive.KIND_RAW_HTML if source_html else ""
-        if status == "ok" and canonical_url:
-            # 与 process_entry 一致：同站点已有同内容的规范 ok 行时记 duplicate，
-            # 不产生第二个 ok 行，也不重复归档原文。
-            status = "duplicate"
-            error = f"内容与 {canonical_url} 重复"
-            archive_payload = None
-            archive_kind = ""
-        article_id = news_crawler.save_article(
-            conn,
-            source,
-            url,
-            title=cleaned_title,
-            publish_time=publish_text,
-            publish_time_source=publish_source,
-            publish_time_raw=publish_raw_for_save,
-            title_source=title_source,
-            # unknown_date 没有可信发布时间，不写站点时区；与 crawler 保持一致。
-            timezone=tz_name if status in ("ok", "duplicate") else "",
-            author=news_crawler.clean_text(result.get("author")),
-            content=cleaned_content,
-            content_hash=content_hash,
-            raw_content=raw_content,
-            body_html=str(result.get("body_html") or ""),
-            images=normalize_images_for_update(result.get("images"), url),
-            status=status,
-            error=error,
-            archive_payload=archive_payload,
-            archive_kind=archive_kind,
-        )
+        archive_to_write: dict[str, Any] | None = None
+        with news_crawler.write_transaction(conn):
+            content_hash, canonical_url = news_crawler.find_duplicate_target(
+                conn, source, url, cleaned_title, cleaned_content
+            )
+            if status == "ok" and canonical_url:
+                # 与 process_entry 一致：同站点已有同内容的规范 ok 行时记 duplicate，
+                # 不产生第二个 ok 行，也不重复归档原文。
+                status = "duplicate"
+                error = f"内容与 {canonical_url} 重复"
+                archive_payload = None
+                archive_kind = ""
+            article_id = news_crawler.save_article(
+                conn,
+                source,
+                url,
+                title=cleaned_title,
+                publish_time=publish_text,
+                publish_time_source=publish_source,
+                publish_time_raw=publish_raw_for_save,
+                title_source=title_source,
+                # unknown_date 没有可信发布时间，不写站点时区；与 crawler 保持一致。
+                timezone=tz_name if status in ("ok", "duplicate") else "",
+                author=news_crawler.clean_text(result.get("author")),
+                content=cleaned_content,
+                content_hash=content_hash,
+                raw_content=raw_content,
+                body_html=str(result.get("body_html") or ""),
+                images=normalize_images_for_update(result.get("images"), url),
+                status=status,
+                error=error,
+                commit=False,
+            )
+            if archive_payload is not None and archive_kind:
+                archive_to_write = {
+                    "article_id": article_id,
+                    "source": source,
+                    "url": url,
+                    "payload": archive_payload,
+                    "kind": archive_kind,
+                }
+        if archive_to_write is not None:
+            news_crawler.archive_saved_article(conn, **archive_to_write)
         return {
             "article_id": article_id,
             "source": source,

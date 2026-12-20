@@ -42,6 +42,9 @@ _LABELED_STOP_WORDS = re.compile(
 )
 _MAX_LABELED_DATE_NODES = 50
 _MAX_LABELED_WINDOW_CHARS = 500
+# 窗口恰好在 500 字处截断时，允许再向前多看至多这么多字符，让跨在边界上
+# 的日期能完整落入窗口（仍是有界窗口，不扫描全文）。
+_MAX_LABELED_DATE_LOOKAHEAD = 40
 
 
 class TimeExtractor:
@@ -352,23 +355,40 @@ class TimeExtractor:
             current = current.getparent()
 
     def _labeled_window(self, node, start: int = 0) -> str:
-        """取标签文本节点之后的有限窗口，不跨块级元素。"""
+        """取标签文本节点之后的有限窗口，不跨块级元素。
+
+        窗口上限 500 字；若窗口被截断，再向前多看至多 40 个字符，
+        避免恰好跨在边界上的日期被截成一位日（如 ``2026-11-1``）。
+        """
         raw = str(node)
-        initial = raw[start : start + _MAX_LABELED_WINDOW_CHARS]
+        initial_full = raw[start:]
+        initial = initial_full[:_MAX_LABELED_WINDOW_CHARS]
         parts = [initial]
         total = len(initial)
+        if len(initial_full) > _MAX_LABELED_WINDOW_CHARS:
+            parts.append(
+                initial_full[
+                    _MAX_LABELED_WINDOW_CHARS:
+                    _MAX_LABELED_WINDOW_CHARS + _MAX_LABELED_DATE_LOOKAHEAD
+                ]
+            )
+            return "".join(parts)
         for text in self._iter_following_text(node):
             if total >= _MAX_LABELED_WINDOW_CHARS:
+                if not text:
+                    continue
+                parts.append(text[:_MAX_LABELED_DATE_LOOKAHEAD])
                 break
             remaining = _MAX_LABELED_WINDOW_CHARS - total
-            piece = text[:remaining] if len(text) > remaining else text
-            parts.append(piece)
-            total += len(piece)
+            if len(text) > remaining:
+                parts.append(text[:remaining])
+                parts.append(text[remaining:remaining + _MAX_LABELED_DATE_LOOKAHEAD])
+                break
+            parts.append(text)
+            total += len(text)
             window = "".join(parts)
             if self._extract_date_value(window):
                 return window
-            if total >= _MAX_LABELED_WINDOW_CHARS:
-                break
         return "".join(parts)
 
     @staticmethod

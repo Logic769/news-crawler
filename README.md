@@ -343,6 +343,8 @@ curl http://localhost:8000/v1/jobs/<job_id>
 `crawl` 参数：`source`、`days`、`since`（`YYYY-MM-DD`）、`workers`、`limit_per_source`、`force`。
 `extract` 参数：`url`（必填）、`source`。
 
+指定 `source` 时，URL 及重定向后的最终域名必须属于该站点配置声明的源站（同注册域名的子域名放行）（`list_url`/`list_urls`/`api`/`datastore` 等），否则作业失败且不写入；不确定归属时请留空 `source`（记为 `on_demand`）。
+
 `extract` 的目标地址在提交时即校验：回环、内网与保留地址返回 `400`（除非设置 `NEWS_ALLOW_PRIVATE_URLS=1`）。抓取或抽取失败时作业状态为 `failed`，同时该 URL 在 `articles` 中留一条 `status=error` 记录，便于后续重试。
 
 > 查询与抓取可以同时进行；但手动 `docker compose run crawler run` 与 `crawl` 任务都会写同一个 SQLite，建议错开执行，或把 `NEWS_JOB_WORKERS` 保持为 1。
@@ -478,7 +480,7 @@ cp sources.json sources.local.json
 
 未配置 `render: true` 时，列表页解析为空会自动用 Chrome 渲染一次，并基于渲染后的 DOM 重新解析与继续翻页。自动分页会在页内按 URL 去重，并在 `test` 命令输出页数与停止原因（如 `cutoff`、`known_pages`、`no_next`、`max_pages`、`empty`、`fetch_failed`、`done`）。
 
-自动分页会为列表页启用 SSRF 地址白名单：配置的 `list_url`/`list_urls` 是唯一可信目标，且要求 scheme + host + port 完全一致；其他目标必须是公网地址，并且只允许 http 80 / https 443 端口。指向配置主机其他端口的链接会被拒绝；同端口无法按路径区分，配置主机本身视为可信。带地址校验的列表页请求为直连（不读取 `HTTP(S)_PROXY`），文章详情页保持原有代理行为。浏览器回退时每个请求都会重新校验，但 Playwright 自行解析 DNS，无法像 HTTP 路径那样在连接层钉扎 IP，残余 DNS rebinding 风险需由出口网络策略兜底。
+自动分页会为列表页启用 SSRF 地址白名单：配置的 `list_url`/`list_urls` 是唯一可信目标，且要求 scheme + host + port 完全一致；其他目标必须是公网地址，并且只允许 http 80 / https 443 端口。指向配置主机其他端口的链接会被拒绝；同端口无法按路径区分，配置主机本身视为可信。带地址校验的列表页请求为直连（不读取 `HTTP(S)_PROXY`）；文章详情页逐跳判断：命中环境代理的跳走代理，未命中代理的跳（含重定向后落到 `NO_PROXY` 的目标）仍走连接层 IP 钉扎校验。浏览器回退时每个请求都会重新校验，但 Playwright 自行解析 DNS，无法像 HTTP 路径那样在连接层钉扎 IP，残余 DNS rebinding 风险需由出口网络策略兜底。
 
 #### 接口型源（可选）
 
@@ -486,22 +488,22 @@ cp sources.json sources.local.json
 
 ```json
 {
-  "name": "shpolicy_ssme",
+  "name": "example_api",
   "api": {
-    "url": "https://shpolicy.ssme.sh.gov.cn/governmentCloudApi/chatSNet/policyDoc",
+    "url": "https://api.example.com/news/list",
     "method": "POST",
-    "payload": {"area": "上海市", "newsCategory": null, "name": null, "department": null},
-    "headers": {"Referer": "https://shpolicy.ssme.sh.gov.cn/knowledge/"},
-    "items_path": "data.respData.dataList",
-    "total_path": "data.respData.total",
+    "payload": {"category": "politics", "region": null},
+    "headers": {"Referer": "https://www.example.com/news/"},
+    "items_path": "data.items",
+    "total_path": "data.total",
     "page_param": "pageNum",
     "page_size_param": "pageSize",
     "page_size": 100,
     "start_page": 1,
     "max_pages": 20,
-    "url_field": "originalURL",
+    "url_field": "url",
     "id_field": "id",
-    "title_field": "name",
+    "title_field": "title",
     "date_field": "publishTime",
     "content_field": "content",
     "content_is_html": true
@@ -561,7 +563,7 @@ cp sources.json sources.local.json
 `test` 命令会打印接口采集页数、停止原因（`cutoff`/`known_pages`/`done`/`empty`/`fetch_failed`/`max_pages`）与解析条数：
 
 ```bash
-docker compose run --rm crawler test --config sources.local.json --name shpolicy_ssme
+docker compose run --rm crawler test --config sources.local.json --name example_api
 ```
 
 #### datastore 列表源（可选）
@@ -570,20 +572,20 @@ docker compose run --rm crawler test --config sources.local.json --name shpolicy
 
 ~~~json
 "datastore": {
-  "url": "http://kjt.shandong.gov.cn/module/web/jpage/dataproxy.jsp",
+  "url": "http://www.example.com/module/web/jpage/dataproxy.jsp",
   "params": {
     "col": "1",
-    "webid": "73",
-    "path": "http://kjt.shandong.gov.cn/",
-    "columnid": "359318",
+    "webid": "1001",
+    "path": "http://www.example.com/",
+    "columnid": "100001",
     "sourceContentType": "3",
-    "unitid": "764209",
-    "webname": "山东省科学技术厅",
+    "unitid": "100002",
+    "webname": "示例站点",
     "permissiontype": "0"
   },
   "page_size": 25,
-  "total": 3505,
-  "max_pages": 141
+  "total": 1000,
+  "max_pages": 40
 }
 ~~~
 
@@ -598,7 +600,7 @@ docker compose run --rm crawler test --config sources.local.json --name shpolicy
 | `legacy_ssl` | `false` | 允许旧式 TLS 重协商（dataproxy 报 `UNSAFE_LEGACY_RENEGOTIATION_DISABLED` 时开启） |
 | `page_size` | `25` | 每页条数，范围 1–500 |
 | `total` | `0` | 总记录数；0 表示从首页或后续页的 total_regex 读取 |
-| `max_pages` | `0` | 最大页数；0 表示按 total/page_size 计算，缺 total 时最多 50 页；硬上限 500 |
+| `max_pages` | `0` | 最大页数；0 表示不限页数（按已消费记录数达到 total 停止），缺 total 时最多 50 页；硬上限 500 |
 | `start_record_param` | `startrecord` | 起始记录参数名 |
 | `end_record_param` | `endrecord` | 结束记录参数名 |
 | `per_page_param` | `perpage` | 每页条数参数名 |
@@ -625,12 +627,12 @@ docker compose run --rm crawler test --config sources.local.json --name shpolicy
 
 ```json
 {
-  "name": "svc20_stcsm",
-  "list_url": "https://svc20.stcsm.sh.gov.cn/project",
+  "name": "example_project",
+  "list_url": "https://www.example.com/project",
   "listing_type": "project_application",
-  "item_xpath": "//tr[contains(@class,'ant-table-row')]",
-  "title_xpath": ".//a[contains(@class,'detailLink')]",
-  "url_xpath": ".//a[contains(@class,'detailLink')]/@href",
+  "item_xpath": "//tr[contains(@class,'project-row')]",
+  "title_xpath": ".//a[contains(@class,'detail-link')]",
+  "url_xpath": ".//a[contains(@class,'detail-link')]/@href",
   "deadline_xpath": "./td[2]",
   "deadline_format": "%Y-%m-%d %H:%M:%S",
   "project_status_xpath": "./td[3]",
@@ -699,7 +701,7 @@ ORDER BY publish_time DESC;
 - **存哪里**：索引在库里（`article_archives` 表），内容写成 gzip 文件放在库文件同级的 `data/archive/<article_id 前两位>/<article_id>/<时间>_<kind>.gz`，旁边附一份 `.meta.json` 便于脱离数据库核对来源；
 - **kind 有三种**：`raw_html`（详情页原始 HTML）、`api_response`（接口型源返回的条目 JSON）、`body_html`（历史行回填的清洗正文）；
 - **不会重复占盘**：同一条文章的同一种内容按 sha256 去重，反复重抓只留一份；
-- **保留一年**：过期快照由每轮抓取末尾的清理搬进 `data/archive_trash/<日期>/`，不硬删除；
+- **保留一年**：过期快照由每轮抓取末尾的清理搬进 `data/archive_trash/<日期>/`，不硬删除；只有 API 作业的部署由 `JobManager` 的定期清理（启动时及每小时最多一次）调用同一清理逻辑；
 - **归档失败不影响抓取**：写盘或写索引出错只记日志，已入库的文章照常可用。
 
 历史文章（本功能上线前入库的）可以用 `backfill_archives.py` 补快照，默认只拿库内已有正文生成，不联网：

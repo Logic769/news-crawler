@@ -202,14 +202,35 @@ class DatastoreCollectTest(unittest.TestCase):
             '<html><body><script type="text/xml"><datastore><recordset>'
             f"{records}</recordset></datastore></script></body></html>"
         )
-        result, fetch_list, _ = self._collect(
-            _datastore_source(page_size=25, total=60), first_html, SECOND_XML, cutoff=CUTOFF
-        )
-        self.assertEqual(fetch_list.call_count, 1)
-        self.assertEqual(self.fetch_text.call_count, 1)
-        self.assertEqual(result["pages"], 2)
+        requested: list[tuple[int, int]] = []
+
+        def fake_fetch_text(url, **_kwargs):
+            from urllib.parse import parse_qs, urlsplit
+
+            query = parse_qs(urlsplit(url).query)
+            start = int(query["startrecord"][0])
+            end = int(query["endrecord"][0])
+            requested.append((start, end))
+            rows = "".join(
+                f'<record><![CDATA[<li><a href="/q/{index}.html" title="q{index}">'
+                f'q{index}</a><span class="pull-right">2026-11-10</span></li>]]></record>'
+                for index in range(start - 1, min(end, 60))
+            )
+            return f"<datastore><totalrecord>60</totalrecord><recordset>{rows}</recordset></datastore>"
+
+        self.fetch_text = mock.Mock(side_effect=fake_fetch_text)
+        with mock.patch.object(
+            news_crawler, "fetch_list_html", return_value=first_html
+        ), mock.patch.object(url_extract, "fetch_text", self.fetch_text):
+            result = news_crawler.collect_list_entries_detailed(
+                _datastore_source(page_size=25, total=60), cutoff=CUTOFF
+            )
+        # 首页 20 条：后续必须从第 21 条开始请求，不能跳过 21–25。
+        self.assertEqual(requested, [(21, 45), (46, 70)])
+        self.assertEqual(result["pages"], 3)
         self.assertEqual(result["stop_reason"], "done")
-        self.assertEqual(len(result["items"]), 21)
+        urls = [item["url"] for item in result["items"]]
+        self.assertEqual(urls, [f"https://example.com/q/{i}.html" for i in range(60)])
 
     def test_short_first_page_stops_when_total_unknown(self) -> None:
         records = "".join(
@@ -425,6 +446,7 @@ class ContainerModeTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "article_body_xpath": "//div[@id='zoom']",
                                 "article_body_mode": "container",

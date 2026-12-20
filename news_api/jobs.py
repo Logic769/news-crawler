@@ -13,6 +13,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import article_archive
 from news_api.db import connect
 from news_api.settings import Settings
 from news_api.tasks import execute_job
@@ -91,6 +92,15 @@ class JobManager:
             conn.commit()
         if removed:
             LOG.info("清理 %s 条超过 %s 天的已完成作业", removed, JOB_RETENTION_DAYS)
+        # API-only 部署没有 crawler 的 cmd_run 入口，归档保留期也要在这里兑现：
+        # 过期快照移入 archive_trash/ 并删除索引（不是硬删除）。失败只记日志，
+        # 不影响作业队列清理。
+        try:
+            pruned = article_archive.prune_expired_archives(self._settings.db_path)
+            if pruned.get("moved"):
+                LOG.info("清理 %s 条超过保留期的原文归档", pruned["moved"])
+        except Exception:  # noqa: BLE001 - 归档清理失败不能堵住新作业提交
+            LOG.exception("清理过期原文归档失败，已跳过本次清理")
 
     def _maybe_cleanup(self) -> None:
         now = time.monotonic()

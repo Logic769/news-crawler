@@ -1,0 +1,311 @@
+"""v12 指纹一致性、去重串行化、extract 来源校验与 API 归档清理回归。"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+import news_crawler
+from news_api import tasks
+
+LONG_BODY = "这是一段足够长的新闻正文内容，用来验证内容指纹去重逻辑。" * 6
+OTHER_BODY = "另一篇内容完全不同的新闻正文，同样足够长用于通过最短长度检查。" * 6
+
+
+class MigrationV12TriggerTest(unittest.TestCase):
+    def test_stale_hash_from_old_writer_is_reset_and_recomputed(self) -> None:
+        """旧版程序改了正文却保留旧指纹：触发器清 NULL，重开 init_db 重算。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "v11.db")
+            conn = news_crawler.init_db(db_path)
+            news_crawler.save_article(
+                conn, "s", "https://e.com/1", title="标题", content=LONG_BODY, status="ok"
+            )
+            old_hash = conn.execute("SELECT content_hash FROM articles").fetchone()[0]
+            # 模拟只认识 v10 的写入者：改正文，不更新 content_hash。
+            conn.execute("UPDATE articles SET content = ? WHERE url = 'https://e.com/1'", (OTHER_BODY,))
+            conn.commit()
+            row = conn.execute("SELECT content, content_hash FROM articles").fetchone()
+            self.assertIsNone(row[1])
+            conn.close()
+            reopened = news_crawler.init_db(db_path)
+            try:
+                row = reopened.execute(
+                    "SELECT content, content_hash FROM articles WHERE url = 'https://e.com/1'"
+                ).fetchone()
+                self.assertEqual(row[0], OTHER_BODY)
+                self.assertNotEqual(row[1], old_hash)
+                self.assertEqual(row[1], news_crawler.content_hash_for("标题", OTHER_BODY))
+            finally:
+                reopened.close()
+
+    def test_v11_database_with_stale_hash_is_repaired_on_migrate(self) -> None:
+        """v11 库中已有过期指纹（旧版改过正文）：迁移时一次性校验并重算。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "stale.db")
+            conn = news_crawler.init_db(db_path)
+            news_crawler.save_article(
+                conn, "s", "https://e.com/1", title="标题", content=LONG_BODY, status="ok"
+            )
+            # 模拟没有 v12 触发器的旧库：先去掉触发器，再制造过期指纹。
+            conn.execute("DROP TRIGGER IF EXISTS trg_articles_content_hash_sync")
+            conn.execute(
+                "UPDATE articles SET content = ?, content_hash = ? WHERE url = 'https://e.com/1'",
+                (OTHER_BODY, news_crawler.content_hash_for("标题", LONG_BODY)),
+            )
+            conn.execute("PRAGMA user_version = 11")
+            conn.commit()
+            conn.close()
+            reopened = news_crawler.init_db(db_path)
+            try:
+                row = reopened.execute(
+                    "SELECT content_hash FROM articles WHERE url = 'https://e.com/1'"
+                ).fetchone()
+                self.assertEqual(row[0], news_crawler.content_hash_for("标题", OTHER_BODY))
+                self.assertEqual(
+                    reopened.execute("PRAGMA user_version").fetchone()[0],
+                    news_crawler.SCHEMA_VERSION,
+                )
+            finally:
+                reopened.close()
+
+
+class DedupeSerializationTest(unittest.TestCase):
+    def test_write_transaction_serializes_two_connections(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "news.db")
+            news_crawler.init_db(db_path).close()
+            first = sqlite3.connect(db_path, timeout=5)
+            second = sqlite3.connect(db_path, timeout=0.2)
+            try:
+                with news_crawler.write_transaction(first):
+                    first.execute(
+                        "INSERT INTO articles (source, url, content, status) VALUES ('s','u1','a','ok')"
+                    )
+                    with self.assertRaises(sqlite3.OperationalError):
+                        second.execute("BEGIN IMMEDIATE")
+            finally:
+                first.close()
+                second.close()
+
+    def test_write_transaction_rolls_back_on_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "news.db")
+            conn = news_crawler.init_db(db_path)
+            try:
+                with self.assertRaises(RuntimeError):
+                    with news_crawler.write_transaction(conn):
+                        conn.execute(
+                            "INSERT INTO articles (source, url, content, status) VALUES ('s','u1','a','ok')"
+                        )
+                        raise RuntimeError("boom")
+                count = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
+                self.assertEqual(count, 0)
+                self.assertFalse(conn.in_transaction)
+            finally:
+                conn.close()
+
+
+class ExtractSourceOwnershipTest(unittest.TestCase):
+    def _settings(self, tmp: str) -> Any:
+        from news_api.settings import Settings
+
+        root = Path(tmp)
+        config_file = root / "sources.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "sources": [
+                        {
+                            "name": "site",
+                            "list_url": "https://news.example.com/list",
+                            "timezone": "Asia/Shanghai",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        return Settings(
+            db_path=str(root / "news.db"),
+            config_path=str(config_file),
+            timezone="Asia/Shanghai",
+            allow_private_urls=True,
+        )
+
+    def test_foreign_url_cannot_write_as_configured_source(self) -> None:
+        from news_api import tasks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self._settings(tmp)
+            with self.assertRaisesRegex(ValueError, "不属于站点"):
+                tasks.execute_extract(
+                    {"url": "https://evil.example.net/a", "source": "site"}, settings
+                )
+
+    def test_redirect_to_foreign_host_is_rejected(self) -> None:
+        import datetime as dt
+
+        from news_api import tasks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self._settings(tmp)
+            today = dt.datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+            result = {
+                "title": "标题",
+                "content": LONG_BODY,
+                "publish_time": today,
+                "publish_time_source": "xpath",
+                "title_source": "gne_default",
+                "author": "",
+                "images": [],
+                "_final_url": "https://evil.example.net/landing",
+            }
+
+            def fake_extract(url, *_args, final_url_sink=None, **_kwargs):
+                if final_url_sink is not None:
+                    final_url_sink.append("https://evil.example.net/landing")
+                return result
+
+            with mock.patch.object(
+                tasks.url_extract, "extract_article", side_effect=fake_extract
+            ), mock.patch.object(tasks, "close_thread_browser"):
+                with self.assertRaisesRegex(ValueError, "最终跳转"):
+                    tasks.execute_extract(
+                        {"url": "https://news.example.com/a", "source": "site"},
+                        settings,
+                    )
+            conn = sqlite3.connect(settings.db_path)
+            try:
+                count = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(count, 0)
+
+    def test_unknown_multi_part_suffix_is_rejected(self) -> None:
+        """公共后缀不在已知表里时不能把同后缀的其他站点当成同站点。"""
+        source = {"list_url": "https://www.foo.co.zz/list"}
+        self.assertTrue(
+            news_crawler.url_host_belongs_to_source(
+                "https://www.foo.co.zz/article", source
+            )
+        )
+        self.assertFalse(
+            news_crawler.url_host_belongs_to_source(
+                "https://www.evil.co.zz/article", source
+            )
+        )
+        source_br = {"list_url": "https://www.foo.com.br/list"}
+        self.assertFalse(
+            news_crawler.url_host_belongs_to_source(
+                "https://www.evil.com.br/article", source_br
+            )
+        )
+        self.assertTrue(
+            news_crawler.url_host_belongs_to_source(
+                "https://news.foo.com.br/article", source_br
+            )
+        )
+
+    def test_subdomain_of_configured_site_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self._settings(tmp)
+            today = dt.datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+            result = {
+                "title": "标题",
+                "content": LONG_BODY,
+                "publish_time": today,
+                "publish_time_source": "xpath",
+                "title_source": "gne_default",
+                "author": "",
+                "images": [],
+            }
+            with mock.patch.object(
+                tasks.url_extract, "extract_article", return_value=result
+            ), mock.patch.object(tasks, "close_thread_browser"):
+                summary = tasks.execute_extract(
+                    {"url": "https://sub.news.example.com/a", "source": "site"},
+                    settings,
+                )
+            self.assertEqual(summary["status"], "ok")
+
+    def test_same_host_https_redirect_allowed(self) -> None:
+        import datetime as dt
+
+        from news_api import tasks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self._settings(tmp)
+            today = dt.datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+            result = {
+                "title": "标题",
+                "content": LONG_BODY,
+                "publish_time": today,
+                "publish_time_source": "xpath",
+                "title_source": "gne_default",
+                "author": "",
+                "images": [],
+            }
+            with mock.patch.object(
+                tasks.url_extract, "extract_article", return_value=result
+            ), mock.patch.object(tasks, "close_thread_browser"):
+                summary = tasks.execute_extract(
+                    {"url": "http://news.example.com/a", "source": "site"}, settings
+                )
+            self.assertEqual(summary["status"], "ok")
+
+
+class ApiArchivePruneTest(unittest.TestCase):
+    def test_job_cleanup_prunes_expired_archives(self) -> None:
+        import article_archive
+        from news_api.jobs import JobManager
+        from news_api.settings import Settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "news.db")
+            conn = news_crawler.init_db(db_path)
+            article_id = news_crawler.save_article(
+                conn,
+                "s",
+                "https://e.com/old",
+                title="旧文",
+                content=LONG_BODY,
+                status="ok",
+                archive_payload="<html>old</html>",
+                archive_kind=article_archive.KIND_RAW_HTML,
+            )
+            conn.close()
+            # 把索引时间改到 400 天前
+            old = article_archive._now() - dt.timedelta(days=400)
+            check = sqlite3.connect(db_path)
+            check.execute(
+                "UPDATE article_archives SET created_at = ? WHERE article_id = ?",
+                (article_archive._iso(old), article_id),
+            )
+            check.commit()
+            check.close()
+            settings = Settings(
+                db_path=db_path,
+                config_path=str(Path(tmp) / "sources.json"),
+                timezone="Asia/Shanghai",
+            )
+            manager = JobManager(settings)
+            try:
+                manager._cleanup_finished()
+            finally:
+                manager.shutdown()
+            remaining = article_archive.list_archives(db_path, article_id)
+            self.assertEqual(remaining, [])
+
+
+
+
+if __name__ == "__main__":
+    unittest.main()

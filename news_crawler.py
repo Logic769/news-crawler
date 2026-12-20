@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import datetime as dt
 import hashlib
 import ipaddress
@@ -56,7 +57,7 @@ DEFAULT_DB_FILE = "news.db"
 # 锁等待时长与 sqlite3.connect(timeout=...) 保持一致，避免 PRAGMA 把
 # 30s 的连接超时悄悄压成 5s（并发写时更早报 database is locked）。
 DB_BUSY_TIMEOUT_MS = 30000
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 # HTTP 200 返回错误页时 no_content 行的 error 文案（dedupe_articles.py 复用）。
 ERROR_PAGE_MESSAGE = "页面为错误页（HTTP 200 返回错误页）"
 
@@ -156,6 +157,10 @@ _PERFORMANCE_INDEX_SQL = (
     # v11：同站点内容指纹去重（查找已入库的同内容 ok 行）。
     "CREATE INDEX IF NOT EXISTS idx_articles_source_content_hash "
     "ON articles(source, content_hash)",
+    # v12：init_db 每次启动检查指纹缺口时只扫描真正缺指纹的行，避免全表扫描。
+    "CREATE INDEX IF NOT EXISTS idx_articles_content_hash_gap "
+    "ON articles(content_hash) "
+    "WHERE content_hash IS NULL AND content IS NOT NULL AND content <> ''",
 )
 
 
@@ -214,6 +219,33 @@ def find_duplicate_target(
     if row is None or str(row[0]) == url:
         return content_hash, ""
     return content_hash, str(row[0])
+
+
+@contextlib.contextmanager
+def write_transaction(conn: sqlite3.Connection):
+    """Run a block inside one serialized write transaction.
+
+    使用 BEGIN IMMEDIATE 先取得写锁，保证「查规范行 → 写入」不会被其他
+    连接（API 作业或另一个 crawler 进程）穿插；连接已在事务中时退化为
+    SAVEPOINT，不替调用方提交外层事务。
+    """
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT news_write")
+        try:
+            yield
+        except BaseException:
+            conn.execute("ROLLBACK TO news_write")
+            conn.execute("RELEASE news_write")
+            raise
+        conn.execute("RELEASE news_write")
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
 
 
 def get_timezone(name: str | None):
@@ -785,6 +817,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         row[0]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
     }
+    trigger_names = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+    }
     # 只有“版本号到位、列齐全、性能索引齐全”才跳过迁移：手工改库、降级、
     # 中途异常都可能让 user_version 已置位而结构缺失，此时早退会让后续
     # INSERT/SELECT 报错或让查询退化成全表排序。
@@ -822,6 +858,7 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
             "content_hash",
         } <= columns
         and required_indexes <= indexes
+        and "trg_articles_content_hash_sync" in trigger_names
         and not has_hash_gap
     ):
         return
@@ -899,6 +936,31 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
             "UPDATE articles SET content_hash = ? WHERE rowid = ?", updates
         )
         last_rowid = batch[-1][0]
+    # v12：旧版本程序（v10）可能绕过指纹约定改写正文而保留旧 content_hash。
+    # 迁移时一次性校验非空指纹与当前正文/标题是否一致，不一致则重算；
+    # 之后由 trg_articles_content_hash_sync 触发器在正文变化且指纹未同步时
+    # 将 content_hash 置 NULL，回到 v11 的缺口回填路径。
+    last_rowid = -1
+    while True:
+        batch = conn.execute(
+            "SELECT rowid, title, list_title, content, content_hash FROM articles "
+            "WHERE content IS NOT NULL AND content <> '' "
+            "AND content_hash IS NOT NULL AND rowid > ? "
+            "ORDER BY rowid LIMIT 2000",
+            (last_rowid,),
+        ).fetchall()
+        if not batch:
+            break
+        updates = []
+        for rowid, title, list_title, content, stored_hash in batch:
+            computed = content_hash_for(title or list_title, content)
+            if computed != stored_hash:
+                updates.append((computed, rowid))
+        if updates:
+            conn.executemany(
+                "UPDATE articles SET content_hash = ? WHERE rowid = ?", updates
+            )
+        last_rowid = batch[-1][0]
     # 回填 publish_time_utc：按每行自己的 timezone 换算，缺 timezone 的行保持
     # NULL（查询侧对 NULL 回退旧的墙钟比较，行为与升级前一致）。
     last_rowid = -1
@@ -934,6 +996,19 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     # 查询性能索引（v3 引入）：老库升级时补建；新建库 user_version=0 同样走这里。
     for statement in _PERFORMANCE_INDEX_SQL:
         conn.execute(statement)
+    # v12：任何写入者（包括只认识 v10 的旧版本程序）改了正文却没同步
+    # content_hash 时，把指纹清回 NULL，避免旧指纹把不同正文误判为重复；
+    # 短正文的指纹还包含标题，标题变化同样需要失效。
+    conn.execute("DROP TRIGGER IF EXISTS trg_articles_content_hash_sync")
+    conn.execute(
+        "CREATE TRIGGER trg_articles_content_hash_sync "
+        "AFTER UPDATE OF content, title, list_title ON articles "
+        "WHEN NEW.content_hash IS OLD.content_hash AND ("
+        "NEW.content IS NOT OLD.content OR ("
+        "length(COALESCE(NEW.content, '')) < 100 AND ("
+        "NEW.title IS NOT OLD.title OR NEW.list_title IS NOT OLD.list_title))) "
+        "BEGIN UPDATE articles SET content_hash = NULL WHERE rowid = NEW.rowid; END"
+    )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -1797,6 +1872,98 @@ def _admin_managed_list_url(source: dict) -> list[Any]:
     return [raw] if raw else []
 
 
+def source_configured_origins(source: dict[str, Any]) -> set[tuple[str, str, int]]:
+    """All origins a site config declares (list pages, API/detail, datastore)."""
+    urls: list[Any] = []
+    list_urls = source.get("list_urls") or []
+    if isinstance(list_urls, (list, tuple)):
+        urls.extend(list_urls)
+    if source.get("list_url"):
+        urls.append(source["list_url"])
+    for block_name in ("api", "datastore"):
+        block = source.get(block_name)
+        if isinstance(block, dict):
+            base_url = str(block.get("base_url") or "")
+            for field in ("url", "detail_url", "base_url", "url_template"):
+                value = block.get(field)
+                if not value:
+                    continue
+                text = str(value)
+                if field == "url_template" and text.startswith("/") and base_url:
+                    text = urljoin(base_url.rstrip("/") + "/", text.lstrip("/"))
+                urls.append(text)
+    origins: set[tuple[str, str, int]] = set()
+    for raw in urls:
+        origin = _url_origin(str(raw))
+        if origin is not None:
+            origins.add(origin)
+    return origins
+
+
+# 常见的二级公共后缀。不在表里的 2 字母 ccTLD 二级后缀（如未知的 co.xx）
+# 无法可靠判断注册域名，此时只接受精确主机或配置主机的子域名（保守拒绝）。
+_MULTI_PART_SUFFIXES = frozenset(
+    {
+        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "mil.cn",
+        "com.hk", "com.tw", "com.mo", "co.uk", "gov.uk", "ac.uk", "org.uk",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "com.au", "net.au",
+        "org.au", "gov.au", "com.sg", "com.my", "com.br", "net.br", "org.br",
+        "gov.br", "co.kr", "or.kr", "go.kr", "ac.kr", "co.nz", "org.nz",
+        "govt.nz", "co.in", "gov.in", "nic.in", "ac.in", "com.mx", "com.tr",
+        "com.vn", "com.ph", "co.id", "co.th", "com.ar", "com.co", "com.pe",
+    }
+)
+
+
+def _site_root(host: str) -> str | None:
+    """Best-effort registrable root for a configured host, or None if ambiguous.
+
+    只对可明确判断的情况返回根域：两段主机名（example.com）、已知二级公共
+    后缀（foo.gov.cn / foo.com.br）、或 gTLD 三段主机（www.example.com）。
+    其他未知多段后缀（如 foo.co.zz）返回 None，调用方只接受精确主机或其
+    子域名，避免把同后缀的其他站点误判为同一站点。
+    """
+    lowered = host.lower().strip(".")
+    try:
+        ipaddress.ip_address(lowered)
+        return lowered
+    except ValueError:
+        pass
+    labels = lowered.split(".")
+    if len(labels) <= 2:
+        return lowered
+    suffix = ".".join(labels[-2:])
+    if suffix in _MULTI_PART_SUFFIXES:
+        return ".".join(labels[-3:])
+    if len(labels[-1]) > 2:
+        # gTLD（com/net/org/...）没有二级公共后缀，最后两段即注册根域。
+        return suffix
+    return None
+
+
+def url_host_belongs_to_source(url: str, source: dict[str, Any]) -> bool:
+    """Whether url's hostname belongs to one of the site config's declared hosts.
+
+    Accepts an exact configured host, a subdomain of a configured host, or a
+    host under the same confidently-known registrable root (e.g. ``www.mof.gov.cn``
+    and ``nys.mof.gov.cn``). Unknown multi-part suffixes are handled
+    conservatively (exact host / its subdomains only) so unrelated third-party
+    URLs cannot be attributed to the configured source.
+    """
+    origin = _url_origin(url)
+    if origin is None:
+        return False
+    host = origin[1].lower().strip(".")
+    for configured_origin in source_configured_origins(source):
+        configured_host = configured_origin[1].lower().strip(".")
+        if host == configured_host or host.endswith("." + configured_host):
+            return True
+        root = _site_root(configured_host)
+        if root and (host == root or host.endswith("." + root)):
+            return True
+    return False
+
+
 def _pagination_url_validator(source: dict) -> Callable[[str], None]:
     """Build an SSRF guard for a site's list pages and browser subrequests."""
     configured: list[Any] = list(source.get("list_urls") or [])
@@ -2607,13 +2774,15 @@ def _collect_datastore_entries(
     seen_urls.update(item["url"] for item in first_items)
 
     configured_max_pages = int(settings["max_pages"])
+    consumed = len(first_records)
 
     def _effective_max_pages() -> int:
         if configured_max_pages > 0:
             return max(1, min(configured_max_pages, 500))
-        if total is not None:
-            return max(1, min((total + page_size - 1) // page_size, 500))
-        return 50
+        # 总数未知时最多 50 页；已知总数时由 consumed >= total 终止，
+        # 仍受 500 页硬上限约束（短页场景不会因 ceil(total/page_size)
+        # 低估页数而提前停止）。
+        return 500 if total is not None else 50
 
     def _has_older_page(items: list[dict]) -> bool:
         parsed_dates = [item["parsed"] for item in items if item.get("parsed")]
@@ -2633,11 +2802,10 @@ def _collect_datastore_entries(
             if all(item["url"] in known_urls for item in first_items)
             else 0
         )
-    first_page_complete = (
-        len(first_records) >= total
-        if total is not None
-        else len(first_records) < page_size
-    )
+    if total is not None:
+        first_page_complete = consumed >= total
+    else:
+        first_page_complete = consumed < page_size
     if (
         settings["stop_after_known_pages"] > 0
         and known_streak >= settings["stop_after_known_pages"]
@@ -2650,10 +2818,15 @@ def _collect_datastore_entries(
     else:
         page = 2
         while page <= _effective_max_pages():
+            if total is not None and consumed >= total:
+                stop_reason = "done"
+                break
             if delay > 0:
                 time.sleep(delay)
-            start = (page - 1) * page_size + 1
-            end = page * page_size
+            # 按首页实际消费的原始记录数推进 startrecord：短首页（如返回 20 条
+            # 而 page_size=25）下一页从第 21 条开始，不会跳过 21–25。
+            start = consumed + 1
+            end = consumed + page_size
             page_url = _datastore_page_url(settings, start, end)
             try:
                 xml = fetch_text(
@@ -2682,6 +2855,7 @@ def _collect_datastore_entries(
             if not page_items:
                 stop_reason = "empty"
                 break
+            consumed += len(records)
             fresh_items = []
             for item in page_items:
                 if item["url"] in seen_urls:
@@ -2701,10 +2875,11 @@ def _collect_datastore_entries(
                 if known_streak >= settings["stop_after_known_pages"]:
                     stop_reason = "known_pages"
                     break
-            if total is not None and page * page_size >= total:
-                stop_reason = "done"
-                break
-            if len(records) < page_size:
+            if total is not None:
+                if consumed >= total:
+                    stop_reason = "done"
+                    break
+            elif len(records) < page_size:
                 stop_reason = "done"
                 break
             page += 1
@@ -3134,6 +3309,7 @@ def save_article(
     archive_payload: str | bytes | None = None,
     archive_kind: str = "",
     archive_content_type: str = "text/html; charset=utf-8",
+    commit: bool = True,
 ) -> str:
     """Insert or update one article with partial-update semantics.
 
@@ -3245,12 +3421,14 @@ def save_article(
             stamp,
         ),
     )
-    conn.commit()
-    # 原文归档是旁路能力：写盘/索引失败只记日志，不能把已成功入库的文章
-    # 改写成抓取失败。相同内容按 sha256 去重，重复抓取不会重复占盘。
-    if archive_payload is not None and archive_kind:
-        try:
-            article_archive.archive_article(
+    if commit:
+        conn.commit()
+        # 原文归档是旁路能力：写盘/索引失败只记日志，不能把已成功入库的文章
+        # 改写成抓取失败。相同内容按 sha256 去重，重复抓取不会重复占盘。
+        # commit=False 时由调用方在提交后调用 archive_saved_article，
+        # 避免归档索引写入尚未提交、随后又回滚的事务。
+        if archive_payload is not None and archive_kind:
+            archive_saved_article(
                 conn,
                 article_id=article_id,
                 source=source,
@@ -3259,9 +3437,32 @@ def save_article(
                 kind=archive_kind,
                 content_type=archive_content_type,
             )
-        except Exception:
-            LOG.exception("归档原文失败（不影响文章入库）: %s", url)
     return article_id
+
+
+def archive_saved_article(
+    conn: sqlite3.Connection,
+    *,
+    article_id: str,
+    source: str,
+    url: str,
+    payload: str | bytes,
+    kind: str,
+    content_type: str = "text/html; charset=utf-8",
+) -> None:
+    """Best-effort archive a committed article; never raise to callers."""
+    try:
+        article_archive.archive_article(
+            conn,
+            article_id=article_id,
+            source=source,
+            url=url,
+            payload=payload,
+            kind=kind,
+            content_type=content_type,
+        )
+    except Exception:
+        LOG.exception("归档原文失败（不影响文章入库）: %s", url)
 
 
 def should_skip_stored(
@@ -4034,70 +4235,86 @@ def process_entry(
 
     cleaned_content = clean_text(raw_content)
     clean_detail_title = clean_title(result.get("title"))
-    content_hash, canonical_url = find_duplicate_target(
-        conn,
-        source_name,
-        url,
-        clean_detail_title or clean_title(entry.get("title", "")),
-        cleaned_content,
-    )
-    if canonical_url:
-        # 同站点多个 URL 指向同一内容（列表接口重复返回）：只保留最早的
-        # 规范行，其余记为 duplicate 并从默认列表/分析中排除。正文照常保存，
-        # 规范行日后被删或内容变化时该行可重新抓取升级为 ok；不重复归档。
-        LOG.info(
-            "[%s] 内容重复，合并到 %s：%s",
-            source_name,
-            canonical_url,
-            url,
-        )
-        save_article(
+    # 规范行查询与 UPSERT 必须处于同一个串行化写事务：否则两个连接（API
+    # 作业与 crawler，或两个 crawler 进程）可能同时查不到规范行、都写成 ok，
+    # 后续普通抓取又会跳过 ok 行，重复状态不会自动收敛。
+    archive_to_write: dict[str, Any] | None = None
+    with write_transaction(conn):
+        content_hash, canonical_url = find_duplicate_target(
             conn,
             source_name,
             url,
-            list_title=entry.get("title", ""),
-            title=clean_detail_title,
-            publish_time=publish_text,
-            publish_time_source=publish_source,
-            publish_time_raw=publish_raw_for_save,
-            list_publish_time=list_publish_text,
-            title_source=title_source,
-            timezone=tz_name,
-            author=clean_text(result.get("author")),
-            content=cleaned_content,
-            content_hash=content_hash,
-            raw_content=raw_content,
-            body_html=str(result.get("body_html") or ""),
-            images=normalize_images_for_update(result.get("images"), url),
-            status="duplicate",
-            error=f"内容与 {canonical_url} 重复",
+            clean_detail_title or clean_title(entry.get("title", "")),
+            cleaned_content,
         )
-        return "duplicate"
-
-    save_article(
-        conn,
-        source_name,
-        url,
-        list_title=entry.get("title", ""),
-        title=clean_detail_title,
-        publish_time=publish_text,
-        publish_time_source=publish_source,
-        publish_time_raw=publish_raw_for_save,
-        list_publish_time=list_publish_text,
-        title_source=title_source,
-        timezone=tz_name,
-        author=clean_text(result.get("author")),
-        content=cleaned_content,
-        content_hash=content_hash,
-        raw_content=raw_content,
-        body_html=str(result.get("body_html") or ""),
-        images=normalize_images_for_update(result.get("images"), url),
-        status="ok",
-        archive_payload=archive_payload,
-        archive_kind=archive_kind,
-        archive_content_type=archive_content_type,
-    )
-    return "ok"
+        if canonical_url:
+            # 同站点多个 URL 指向同一内容（列表接口重复返回）：只保留最早的
+            # 规范行，其余记为 duplicate 并从默认列表/分析中排除。正文照常保存，
+            # 规范行日后被删或内容变化时该行可重新抓取升级为 ok；不重复归档。
+            LOG.info(
+                "[%s] 内容重复，合并到 %s：%s",
+                source_name,
+                canonical_url,
+                url,
+            )
+            save_article(
+                conn,
+                source_name,
+                url,
+                list_title=entry.get("title", ""),
+                title=clean_detail_title,
+                publish_time=publish_text,
+                publish_time_source=publish_source,
+                publish_time_raw=publish_raw_for_save,
+                list_publish_time=list_publish_text,
+                title_source=title_source,
+                timezone=tz_name,
+                author=clean_text(result.get("author")),
+                content=cleaned_content,
+                content_hash=content_hash,
+                raw_content=raw_content,
+                body_html=str(result.get("body_html") or ""),
+                images=normalize_images_for_update(result.get("images"), url),
+                status="duplicate",
+                error=f"内容与 {canonical_url} 重复",
+                commit=False,
+            )
+            result_status = "duplicate"
+        else:
+            article_id = save_article(
+                conn,
+                source_name,
+                url,
+                list_title=entry.get("title", ""),
+                title=clean_detail_title,
+                publish_time=publish_text,
+                publish_time_source=publish_source,
+                publish_time_raw=publish_raw_for_save,
+                list_publish_time=list_publish_text,
+                title_source=title_source,
+                timezone=tz_name,
+                author=clean_text(result.get("author")),
+                content=cleaned_content,
+                content_hash=content_hash,
+                raw_content=raw_content,
+                body_html=str(result.get("body_html") or ""),
+                images=normalize_images_for_update(result.get("images"), url),
+                status="ok",
+                commit=False,
+            )
+            if archive_payload is not None and archive_kind:
+                archive_to_write = {
+                    "article_id": article_id,
+                    "source": source_name,
+                    "url": url,
+                    "payload": archive_payload,
+                    "kind": archive_kind,
+                    "content_type": archive_content_type,
+                }
+            result_status = "ok"
+    if archive_to_write is not None:
+        archive_saved_article(conn, **archive_to_write)
+    return result_status
 
 
 def run_source(

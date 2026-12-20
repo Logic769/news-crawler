@@ -175,6 +175,7 @@ def main() -> None:
                 "idx_articles_source_cover",
                 "idx_articles_status_updated",
                 "idx_articles_source_content_hash",
+                "idx_articles_content_hash_gap",
             }
             if not required <= indexes:
                 raise AssertionError(f"missing performance indexes: {required - indexes}")
@@ -271,6 +272,7 @@ def main() -> None:
                 "idx_articles_publish_time_utc",
                 "idx_articles_deadline",
                 "idx_articles_source_content_hash",
+                "idx_articles_content_hash_gap",
             }
             if not required_upgraded <= upgraded:
                 raise AssertionError(
