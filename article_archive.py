@@ -421,6 +421,21 @@ def get_archive(db_path: str | Path, archive_id: int) -> tuple[dict[str, Any], b
     return item, data
 
 
+def _find_trash_copy(db_path: str | Path, relative: str) -> Path | None:
+    """Look for an already-moved snapshot under archive_trash/<date>/."""
+    trash = trash_root_for_db(db_path)
+    if not trash.is_dir():
+        return None
+    name = Path(relative).name
+    for candidate in trash.glob(f"*/{relative}"):
+        if candidate.is_file():
+            return candidate
+    for candidate in trash.rglob(name):
+        if candidate.is_file() and candidate.as_posix().endswith("/" + relative):
+            return candidate
+    return None
+
+
 def prune_expired_archives(
     db_path: str | Path,
     *,
@@ -456,6 +471,23 @@ def prune_expired_archives(
                 counts["failed"] += 1
                 continue
             if not source.is_file():
+                # 上一次清理可能在「文件已移入 archive_trash、索引尚未删除」的
+                # 两步之间被中断：若回收目录里已有同相对路径的快照，就补完
+                # 索引删除（而不是把索引当成悬空记录一直留着）。
+                recovered = _find_trash_copy(db_path, relative)
+                if recovered is not None:
+                    if not dry_run:
+                        conn.execute(
+                            "DELETE FROM article_archives WHERE id = ?", (archive_id,)
+                        )
+                        conn.commit()
+                    counts["moved"] += 1
+                    LOG.info(
+                        "补完上次中断的归档清理：索引 %s 对应文件已在回收目录 %s",
+                        archive_id,
+                        recovered,
+                    )
+                    continue
                 counts["missing"] += 1
                 LOG.warning("归档文件缺失，保留索引待人工处理: %s", source)
                 continue

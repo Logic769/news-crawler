@@ -216,6 +216,24 @@ def find_duplicate_target(
         "AND status = 'ok' ORDER BY rowid LIMIT 1",
         (source, content_hash),
     ).fetchone()
+    if row is None:
+        # 混合版本运行期间，旧写入者改正文后触发器会把指纹清成 NULL（本轮
+        # 初始化之后产生的缺口）：按当前正文重算同站点缺口行并比对，命中即
+        # 修复指纹并作为规范行参与裁决，避免同一正文再落一个 ok。
+        gap_rows = conn.execute(
+            "SELECT rowid, url, title, list_title, content FROM articles "
+            "WHERE source = ? AND status = 'ok' AND content_hash IS NULL "
+            "AND content IS NOT NULL AND content <> '' ORDER BY rowid",
+            (source,),
+        ).fetchall()
+        for gap_rowid, gap_url, gap_title, gap_list_title, gap_content in gap_rows:
+            if content_hash_for(gap_title or gap_list_title, gap_content) == content_hash:
+                conn.execute(
+                    "UPDATE articles SET content_hash = ? WHERE rowid = ?",
+                    (content_hash, gap_rowid),
+                )
+                row = (gap_url,)
+                break
     if row is None or str(row[0]) == url:
         return content_hash, ""
     return content_hash, str(row[0])
@@ -3889,41 +3907,70 @@ def _process_project_entry(
         if archived_html:
             kwargs.setdefault("archive_payload", archived_html)
             kwargs.setdefault("archive_kind", article_archive.KIND_RAW_HTML)
-        save_article(
-            conn,
-            source_name,
-            url,
-            list_title=entry.get("title", ""),
-            deadline=deadline_text,
-            deadline_raw=deadline_raw,
-            project_status=project_status,
-            # 只有本次确实写入列表发布日期时才更新行内 timezone：正文重试
-            # （content_required 从 false 改成 true、或列表状态从 old 恢复 ok）
-            # 会保留旧的 publish_time/publish_time_utc，此时把站点当前时区写
-            # 进去会让下一轮刷新按错误的时区重算旧墙钟（差 8 小时且随后固化）。
-            # 传空串由 UPSERT 的 COALESCE 保留行内旧值；首插入且无发布日期时
-            # 时区落空串，读取侧统一按「未知」处理（与历史行的 NULL 等价）。
-            timezone=tz_name if publish_text else "",
-            status=status,
-            **kwargs,
-        )
-        if not publish_text and not source.get("date_xpath"):
-            # 站点没配 date_xpath（含同一 URL 从新闻模式切到项目模式）时，历史
-            # publish_time 会让 /v1/articles?published_from=... 误命中项目行，
-            # 这里清空。配了 date_xpath 的站点不清：本次列表日期解析失败要沿用
-            # 旧值（与 _refresh_project_listing 的保留分支一致），否则正文重试
-            # 期间会把刚保留的日期抹掉。分两次提交是有意的：save_article 写业务
-            # 字段，这里清理历史发布字段；两次之间崩溃时下一次
-            # _refresh_project_listing 会自愈。
-            # publish_time_utc 写 NULL 而不是空串，与 save_article 一致：
-            # 查询侧对 NULL 回退旧的墙钟比较，空串会让这类行漏掉。
-            conn.execute(
-                "UPDATE articles SET publish_time = '', publish_time_utc = NULL, "
-                "publish_time_source = '', publish_time_raw = '', list_publish_time = '' "
-                "WHERE source = ? AND url = ?",
-                (source_name, url),
+        archive_to_write: dict[str, Any] | None = None
+        with write_transaction(conn):
+            content = str(kwargs.get("content") or "")
+            if status == "ok" and content:
+                # 项目申报带正文入库时与新闻/API 抽取共用同一套规范行裁决：
+                # 否则 API 抽取先写入的 ok 行会被项目分支无视，同一正文留下
+                # 两个 ok 行与两份归档。
+                content_hash, canonical_url = find_duplicate_target(
+                    conn,
+                    source_name,
+                    url,
+                    str(kwargs.get("title") or entry.get("title") or ""),
+                    content,
+                )
+                if canonical_url:
+                    status = "duplicate"
+                    kwargs["error"] = f"内容与 {canonical_url} 重复"
+                    kwargs.pop("archive_payload", None)
+                    kwargs.pop("archive_kind", None)
+                else:
+                    kwargs["content_hash"] = content_hash
+            article_id = save_article(
+                conn,
+                source_name,
+                url,
+                list_title=entry.get("title", ""),
+                deadline=deadline_text,
+                deadline_raw=deadline_raw,
+                project_status=project_status,
+                # 只有本次确实写入列表发布日期时才更新行内 timezone：正文重试
+                # （content_required 从 false 改成 true、或列表状态从 old 恢复 ok）
+                # 会保留旧的 publish_time/publish_time_utc，此时把站点当前时区写
+                # 进去会让下一轮刷新按错误的时区重算旧墙钟（差 8 小时且随后固化）。
+                # 传空串由 UPSERT 的 COALESCE 保留行内旧值；首插入且无发布日期时
+                # 时区落空串，读取侧统一按「未知」处理（与历史行的 NULL 等价）。
+                timezone=tz_name if publish_text else "",
+                status=status,
+                commit=False,
+                **kwargs,
             )
-            conn.commit()
+            if not publish_text and not source.get("date_xpath"):
+                # 站点没配 date_xpath（含同一 URL 从新闻模式切到项目模式）时，历史
+                # publish_time 会让 /v1/articles?published_from=... 误命中项目行，
+                # 这里清空。配了 date_xpath 的站点不清：本次列表日期解析失败要沿用
+                # 旧值（与 _refresh_project_listing 的保留分支一致），否则正文重试
+                # 期间会把刚保留的日期抹掉。
+                # publish_time_utc 写 NULL 而不是空串，与 save_article 一致：
+                # 查询侧对 NULL 回退旧的墙钟比较，空串会让这类行漏掉。
+                conn.execute(
+                    "UPDATE articles SET publish_time = '', publish_time_utc = NULL, "
+                    "publish_time_source = '', publish_time_raw = '', list_publish_time = '' "
+                    "WHERE source = ? AND url = ?",
+                    (source_name, url),
+                )
+            if kwargs.get("archive_payload") is not None and kwargs.get("archive_kind"):
+                archive_to_write = {
+                    "article_id": article_id,
+                    "source": source_name,
+                    "url": url,
+                    "payload": kwargs["archive_payload"],
+                    "kind": kwargs["archive_kind"],
+                }
+        if archive_to_write is not None:
+            archive_saved_article(conn, **archive_to_write)
         return status
 
     # 截止时间早于窗口起点视为过期条目，与新闻的 old 语义一致（可用 --days 放宽）。

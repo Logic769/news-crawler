@@ -157,6 +157,95 @@ class TriggerEffectiveTitleTest(unittest.TestCase):
                 reopened.close()
 
 
+class MixedVersionGapHealingTest(unittest.TestCase):
+    def test_gap_row_created_after_init_is_found_and_healed(self) -> None:
+        """旧写入者在本轮初始化后改正文产生 NULL 缺口：裁决时重算并命中规范行。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "x.db")
+            conn = news_crawler.init_db(db_path)
+            try:
+                news_crawler.save_article(
+                    conn, "s", "https://e.com/a", title="标题", content=LONG_BODY, status="ok"
+                )
+                # 模拟旧写入者：改正文、保留旧指纹 -> 触发器清 NULL
+                conn.execute(
+                    "UPDATE articles SET content = ? WHERE url = 'https://e.com/a'",
+                    (OTHER_BODY,),
+                )
+                conn.commit()
+                self.assertIsNone(
+                    conn.execute(
+                        "SELECT content_hash FROM articles WHERE url = 'https://e.com/a'"
+                    ).fetchone()[0]
+                )
+                content_hash, canonical = news_crawler.find_duplicate_target(
+                    conn, "s", "https://e.com/b", "标题", OTHER_BODY
+                )
+                self.assertEqual(canonical, "https://e.com/a")
+                self.assertEqual(content_hash, news_crawler.content_hash_for("标题", OTHER_BODY))
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT content_hash FROM articles WHERE url = 'https://e.com/a'"
+                    ).fetchone()[0],
+                    content_hash,
+                )
+            finally:
+                conn.close()
+
+
+class ProjectDedupeTest(unittest.TestCase):
+    def test_project_entry_marks_duplicate_when_canonical_exists(self) -> None:
+        """项目申报带正文入库时与新闻/API 共用规范行裁决，不再留下两个 ok。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = news_crawler.init_db(str(Path(tmp) / "x.db"))
+            try:
+                cutoff = news_crawler.parse_datetime("2026-01-01", None, "Asia/Shanghai")
+                assert cutoff is not None
+                news_crawler.save_article(
+                    conn, "proj", "https://e.com/first", title="列表标题", content=LONG_BODY, status="ok"
+                )
+                entry = {
+                    "title": "项目公告",
+                    "url": "https://e.com/second",
+                    "deadline_text": "2026-11-30 16:30:00",
+                    "deadline": news_crawler.parse_datetime(
+                        "2026-11-30 16:30:00", None, "Asia/Shanghai"
+                    ),
+                    "project_status": "申报中",
+                }
+                detail = {
+                    "title": "站点名",
+                    "content": LONG_BODY,
+                    "publish_time": "",
+                    "images": [],
+                }
+                with mock.patch.object(
+                    news_crawler,
+                    "fetch_article_html",
+                    return_value=("<html></html>", False),
+                ), mock.patch.object(news_crawler, "extract_article", return_value=detail):
+                    status = news_crawler.process_entry(
+                        conn,
+                        {"name": "proj", "listing_type": "project_application", "timezone": "Asia/Shanghai"},
+                        entry,
+                        cutoff,
+                        force=False,
+                    )
+                self.assertEqual(status, "duplicate")
+                rows = {
+                    r[0]: r[1]
+                    for r in conn.execute("SELECT url, status FROM articles").fetchall()
+                }
+                self.assertEqual(rows["https://e.com/first"], "ok")
+                self.assertEqual(rows["https://e.com/second"], "duplicate")
+                archive_count = conn.execute(
+                    "SELECT COUNT(*) FROM article_archives WHERE url = 'https://e.com/second'"
+                ).fetchone()[0]
+                self.assertEqual(archive_count, 0)
+            finally:
+                conn.close()
+
+
 class DedupeSerializationTest(unittest.TestCase):
     def test_write_transaction_serializes_two_connections(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
