@@ -343,11 +343,21 @@ def _validated_create_connection(
     raise last_error or OSError(f"无法连接到 {host}")
 
 
-# 注意：pinned 连接通过覆盖 connect() 直接连“DNS 解析后的真实 IP”，因此不再
-# 经过 urllib 的 ProxyHandler。配置 HTTP(S)_PROXY 时，API extract 路径会直连而
-# 不经过代理；这是防 DNS rebinding 的有意取舍（走代理时只能看到代理 IP，无法
-# 用真实目标地址做校验）。爬虫文章详情传 pin_connection=False 保留代理行为；
-# API extract / 接口型源 / 列表页走 pinned 直连，不受此限制。
+# 注意：pinned 连接通过覆盖 connect() 直接连“DNS 解析后的真实 IP”，因此不能
+# 用于走代理的跳：经代理时只能看到代理 IP，无法用真实目标地址做校验。
+# API extract / 接口型源 / 列表页禁用环境代理（ProxyHandler({})），每一跳都
+# 钉扎直连；爬虫文章详情传 pin_connection=False 时保留环境代理，并由下面
+# 的 handler 逐跳判断：命中代理的跳走普通连接（交给代理），未命中代理的跳
+# （含重定向后落到 NO_PROXY 或该 scheme 无代理的目标）仍走 pinned 连接，
+# 避免「首跳走代理、后续跳直连」时绕过连接层 IP 校验（DNS rebinding）。
+def _request_is_proxied(req: urllib.request.Request) -> bool:
+    """Whether urllib's ProxyHandler has routed this hop through a proxy."""
+    if getattr(req, "_tunnel_host", None):
+        return True
+    has_proxy = getattr(req, "has_proxy", None)
+    return bool(has_proxy()) if callable(has_proxy) else False
+
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     def __init__(self, host: str, *, url_validator: Callable[[str], None], **kwargs: Any) -> None:
         super().__init__(host, **kwargs)
@@ -383,6 +393,9 @@ class _PinnedHTTPHandler(urllib.request.HTTPHandler):
         self._url_validator = url_validator
 
     def http_open(self, req):  # noqa: ANN001
+        if _request_is_proxied(req):
+            # 本跳经代理：连接对象是代理主机，不做目标 IP 校验。
+            return self.do_open(http.client.HTTPConnection, req)
         return self.do_open(
             lambda host, **kw: _PinnedHTTPConnection(
                 host, url_validator=self._url_validator, **kw
@@ -397,6 +410,9 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         self._url_validator = url_validator
 
     def https_open(self, req):  # noqa: ANN001
+        if _request_is_proxied(req):
+            # 本跳经代理（CONNECT 隧道）：由代理解析并连接目标，不做目标 IP 校验。
+            return self.do_open(http.client.HTTPSConnection, req, context=self._context)
         return self.do_open(
             lambda host, **kw: _PinnedHTTPSConnection(
                 host, url_validator=self._url_validator, **kw
@@ -434,8 +450,8 @@ def content_needs_render(content: str | None) -> bool:
 # （如江西科技厅接口直接返回 "404 Not Found openresty"）。只对短正文判定，
 # 长文章里引用 "404 Not Found" 之类的字样不算。ASCII 模式两侧不能用 \b：
 # 中文字符也属于 \w，"返回404 Not Found" 在 \b 下匹配不到。
-_ERROR_TITLE_RE = re.compile(
-    r"^\s*(?:"
+_ERROR_PHRASE = (
+    r"(?:"
     r"(?:http\s+)?(?:error\s*[:：]?\s*)?(?:404|403|500|502|503)"
     r"(?:\s*[-:：]?\s*"
     r"(?:not\s+found|forbidden|internal\s+server\s+error|bad\s+gateway|"
@@ -443,14 +459,26 @@ _ERROR_TITLE_RE = re.compile(
     r"|(?:page\s+)?not\s+found"
     r"|网页不存在|找不到(?:该)?页面|页面已删除|页面(?:不存在|未找到|找不到|无法找到)"
     r")"
-    r"(?:\s*[-|·]?\s*(?:openresty|nginx|apache|iis|tengine|cloudflare))?"
-    r"[\s!！。.：:]*$",
+)
+_ERROR_TITLE_RE = re.compile(
+    r"^\s*" + _ERROR_PHRASE
+    + r"(?:\s*[-|·]?\s*(?:openresty|nginx|apache|iis|tengine|cloudflare))?"
+    + r"[\s!！。.：:]*$",
     re.IGNORECASE,
 )
-_ERROR_BODY_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:404\s*not\s*found|403\s*forbidden|500\s*internal\s+server\s+error|"
-    r"502\s*bad\s+gateway|503\s*service\s+unavailable|page\s+not\s+found)(?![A-Za-z0-9])"
-    r"|页面(?:不存在|未找到|找不到|无法找到)|网页不存在|找不到(?:该)?页面|页面已删除",
+# 无明确错误标题时，正文本身必须整体就是一张错误页（短提示，而不是文章里
+# 引用「页面不存在」之类字样）：以常见提示语或错误短语开头，错误短语后只
+# 允许跟「页面」、服务器标识，或一句简短的「请…」引导。避免把「原办事入口
+# 现显示‘页面不存在’，请使用新版入口提交申请」这类正常公告误判成错误页
+# 并清空正文。
+_ERROR_BODY_PAGE_RE = re.compile(
+    r"^\s*(?:(?:返回|提示|错误提示|系统提示|抱歉|很抱歉|对不起|您访问的|您所访问的|您请求的|您要访问的|您要找的)"
+    r"[\s，,：:]*)*"
+    + _ERROR_PHRASE
+    + r"(?:\s*页面)?"
+    r"(?:\s*[-|·]?\s*(?:openresty|nginx|apache|iis|tengine|cloudflare))?"
+    r"(?:[\s，,。.!！：:]+(?:请|可|建议)[^。；;\n]{0,20})?"
+    r"[\s!！。.：:]*$",
     re.IGNORECASE,
 )
 # 单独的 "404"/"Not Found" 短标题（如 SPA 路由兜底页）只有在正文也是错误提示时
@@ -483,15 +511,16 @@ def content_is_error_page(title: str | None, content: str | None) -> bool:
         return False
     if len(body) > _ERROR_PAGE_MAX_BODY:
         return False
-    if body and _ERROR_BODY_RE.search(body):
-        return True
-    if not head or len(head) > _ERROR_PAGE_MAX_TITLE:
-        return False
-    if _ERROR_BARE_TITLE_RE.match(head):
-        # 只有裸 "404"/"Not Found" 标题：必须正文也像错误提示（如 "nginx"、
-        # "Not Found"、"页面不存在"）才算。
-        return bool(body) and bool(_ERROR_BARE_BODY_RE.search(body))
-    return bool(_ERROR_TITLE_RE.match(head))
+    if head and len(head) <= _ERROR_PAGE_MAX_TITLE:
+        if _ERROR_BARE_TITLE_RE.match(head):
+            # 只有裸 "404"/"Not Found" 标题：必须正文也像错误提示（如 "nginx"、
+            # "Not Found"、"页面不存在"）才算。
+            return bool(body) and bool(_ERROR_BARE_BODY_RE.search(body))
+        if _ERROR_TITLE_RE.match(head):
+            return True
+    # 标题为空或不像错误标题（如列表标题、站点名）：正文必须整体就是一张
+    # 错误页，不能仅凭正文里出现「页面不存在」等字样就判错。
+    return bool(body) and bool(_ERROR_BODY_PAGE_RE.match(body))
 
 
 _VIDEO_PATH_RE = re.compile(r"/(?:shipin|video|vod|videos)/", re.IGNORECASE)
@@ -1235,16 +1264,16 @@ def fetch_html(
 
     url_validator, when given, is called for the initial URL and every redirect
     target so a caller-side allow-list cannot be bypassed by a 3xx response.
-    pin_connection=False keeps the original proxy behavior while still enforcing
-    the URL/redirect policy (used by crawler article fetches).
+    pin_connection=True ignores environment proxies and pins every hop's
+    connection to the validated IP (API extract / list / API sources).
+    pin_connection=False honors environment proxies (crawler article fetches):
+    proxied hops go through the proxy, and every hop that is NOT proxied —
+    including redirects that fall outside the proxy or match NO_PROXY — still
+    goes through the pinned connection.
     """
     _require_http_url(url)
     if url_validator is not None:
         url_validator(url)
-
-    # 爬虫模式（pin_connection=False）只有在环境确实配置了代理时才走代理
-    # 直通；无代理时仍使用 pinned 连接层校验，避免 DNS rebinding 回归。
-    pin_connection = pin_connection or not _uses_environment_proxy(url)
 
     def _fetch(
         context: ssl.SSLContext,
@@ -1252,20 +1281,23 @@ def fetch_html(
         target_url: str = url,
     ) -> tuple[bytes, str | None, str]:
         handlers: list[urllib.request.BaseHandler] = []
-        if url_validator is not None and pin_connection:
+        if url_validator is not None:
             # 重定向目标先按 URL 策略校验（域名层），连接时再按真实解析出的
             # IP 校验（防 DNS rebinding）；两层都通过才建立连接。
             # build_opener 会自动补一个读取 HTTP(S)_PROXY 的 ProxyHandler；
-            # API extract 的 url_validator 路径要求直连并校验真实解析 IP，
-            # 否则会改连代理（校验代理地址或把 TLS 直接发给代理）。显式传空
-            # 字典禁用环境代理；爬虫详情仅在确实配置了代理时才走直通分支。
-            handlers.append(urllib.request.ProxyHandler({}))
+            # pin_connection=True 的调用方要求直连并校验真实解析 IP，否则会改连
+            # 代理（校验代理地址或把 TLS 直接发给代理），显式传空字典禁用环境
+            # 代理；pin_connection=False 的爬虫详情保留环境代理，由 pinned
+            # handler 逐跳判断是否经代理（未命中代理的跳仍钉扎连接）。
+            handlers.append(
+                urllib.request.ProxyHandler({} if pin_connection else None)
+            )
             handlers.append(_ValidatingRedirectHandler(url_validator))
             handlers.append(_PinnedHTTPSHandler(url_validator, context))
             handlers.append(_PinnedHTTPHandler(url_validator))
         else:
             handlers.append(
-                _ValidatingRedirectHandler(url_validator or _require_http_url)
+                _ValidatingRedirectHandler(_require_http_url)
             )
             handlers.append(urllib.request.HTTPSHandler(context=context))
         opener = urllib.request.build_opener(*handlers)

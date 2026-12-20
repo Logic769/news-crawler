@@ -89,48 +89,64 @@ def _plan(
 def apply_dedupe(
     conn: sqlite3.Connection, *, source: str = "", dry_run: bool = True
 ) -> dict[str, int]:
-    """统计并（非 dry-run 时）落库。dry-run 要求连接可读，不会执行任何写语句。"""
-    rows = _rows(conn, source)
-    error_rows, duplicates = _plan(rows)
-    stats = {"error_pages": len(error_rows), "duplicates": len(duplicates)}
+    """统计并（非 dry-run 时）落库。dry-run 要求连接可读，不会执行任何写语句。
+
+    非 dry-run 时先取 BEGIN IMMEDIATE 写锁再读取计划，读取、判定与全部更新
+    处于同一事务：否则预览之后并发写入者（crawler/API）可能已把错误页刷新成
+    正常正文，旧计划会清空新正文并改回 no_content。
+    """
     if dry_run:
-        return stats
-    stamp = news_crawler.now_iso()
-    # 1. 补齐缺失的 content_hash（与迁移里的回填口径一致；无法生成指纹的
-    #    行写空串标记已计算）。
-    backfill = [
-        (content_hash_for(title or list_title, content), rowid)
-        for rowid, _row_source, _url, title, list_title, content in rows
-        if content
-    ]
-    if backfill:
-        conn.executemany(
-            "UPDATE articles SET content_hash = ? WHERE rowid = ?", backfill
-        )
-    # 2. 错误页行改为 no_content 并清空正文相关列。
-    if error_rows:
-        conn.executemany(
-            "UPDATE articles SET status = 'no_content', error = ?, content = '', "
-            "content_length = 0, content_hash = NULL, raw_content = '', "
-            "body_html = '', updated_at = ? WHERE source = ? AND url = ?",
-            [(ERROR_PAGE_MESSAGE, stamp, row_source, url) for row_source, url in error_rows],
-        )
-    # 3. 重复行改为 duplicate（正文保留，便于规范行失效后重新抓取升级）。
-    if duplicates:
-        conn.executemany(
-            "UPDATE articles SET status = 'duplicate', error = ?, updated_at = ? "
-            "WHERE source = ? AND url = ?",
-            [
-                (f"内容与 {canonical} 重复", stamp, row_source, url)
-                for row_source, url, _digest, canonical in duplicates
-            ],
-        )
-    conn.commit()
+        rows = _rows(conn, source)
+        error_rows, duplicates = _plan(rows)
+        return {"error_pages": len(error_rows), "duplicates": len(duplicates)}
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = _rows(conn, source)
+        error_rows, duplicates = _plan(rows)
+        stats = {"error_pages": len(error_rows), "duplicates": len(duplicates)}
+        stamp = news_crawler.now_iso()
+        # 1. 补齐缺失的 content_hash（与迁移里的回填口径一致；无法生成指纹的
+        #    行写空串标记已计算）。
+        backfill = [
+            (content_hash_for(title or list_title, content), rowid)
+            for rowid, _row_source, _url, title, list_title, content in rows
+            if content
+        ]
+        if backfill:
+            conn.executemany(
+                "UPDATE articles SET content_hash = ? WHERE rowid = ?", backfill
+            )
+        # 2. 错误页行改为 no_content 并清空正文相关列。
+        if error_rows:
+            conn.executemany(
+                "UPDATE articles SET status = 'no_content', error = ?, content = '', "
+                "content_length = 0, content_hash = NULL, raw_content = '', "
+                "body_html = '', updated_at = ? WHERE source = ? AND url = ?",
+                [(ERROR_PAGE_MESSAGE, stamp, row_source, url) for row_source, url in error_rows],
+            )
+        # 3. 重复行改为 duplicate（正文保留，便于规范行失效后重新抓取升级）。
+        if duplicates:
+            conn.executemany(
+                "UPDATE articles SET status = 'duplicate', error = ?, updated_at = ? "
+                "WHERE source = ? AND url = ?",
+                [
+                    (f"内容与 {canonical} 重复", stamp, row_source, url)
+                    for row_source, url, _digest, canonical in duplicates
+                ],
+            )
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     return stats
 
 
 def _open_readonly(db_path: Path) -> sqlite3.Connection:
-    target = f"file:{db_path.as_posix()}?mode=ro"
+    # 先编码为 file URI 再追加 ?mode=ro：文件名里的 #、? 不编码会被当成 URI
+    # 片段/查询分隔符，截断路径甚至丢掉 mode=ro。
+    target = db_path.resolve().as_uri() + "?mode=ro"
     return sqlite3.connect(target, uri=True)
 
 

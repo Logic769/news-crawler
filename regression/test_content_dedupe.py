@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -55,6 +56,10 @@ class ErrorPageDetectionTest(unittest.TestCase):
             ("404", "抱歉，您访问的页面不存在"),
             ("404", "nginx"),
             ("404", "404 Not Found"),
+            # 列表标题（非错误标题）但正文整体就是错误页
+            ("新闻标题", "404 Not Found openresty"),
+            ("", "404 Not Found openresty"),
+            ("通知", "您访问的页面不存在，请返回首页。"),
         ]
         for title, body in cases:
             with self.subTest(title=title, body=body):
@@ -70,6 +75,18 @@ class ErrorPageDetectionTest(unittest.TestCase):
         self.assertFalse(url_extract.content_is_error_page("404", "这是一篇标题恰好叫404的短文"))
         self.assertFalse(url_extract.content_is_error_page("404", "本文讨论错误码的设计与排查"))
         self.assertFalse(url_extract.content_is_error_page("Not Found", ""))
+        # 正常公告正文里引用错误提示字样：不能仅凭子串判错误页
+        self.assertFalse(
+            url_extract.content_is_error_page(
+                "网站维护公告",
+                "原办事入口现显示‘页面不存在’，请使用新版入口提交申请。",
+            )
+        )
+        self.assertFalse(
+            url_extract.content_is_error_page(
+                "网站维护公告", "文中提到404 Not Found的处理方式，请读者注意。"
+            )
+        )
 
     def test_extract_from_html_returns_none_for_error_page(self) -> None:
         extractor = mock.Mock()
@@ -413,7 +430,17 @@ class ExtractJobDedupeTest(unittest.TestCase):
             db_path = str(root / "news.db")
             config_file = root / "sources.json"
             config_file.write_text(
-                '{"sources": [{"name": "example", "timezone": "Asia/Shanghai"}]}',
+                json.dumps(
+                    {
+                        "sources": [
+                            {
+                                "name": "example",
+                                "timezone": "Asia/Shanghai",
+                                "list_url": "https://example.com/list",
+                            }
+                        ]
+                    }
+                ),
                 encoding="utf-8",
             )
             conn = news_crawler.init_db(db_path)
@@ -602,6 +629,77 @@ class DedupeHistoryScriptTest(unittest.TestCase):
                 self.assertEqual(statuses, {"no_content"})
             finally:
                 conn.close()
+
+    def test_readonly_open_encodes_special_filename_chars(self) -> None:
+        import dedupe_articles
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Windows 文件名不允许 ?；用 # 与 % 验证 URI 编码（% 不编码会被当成转义）。
+            names = ("news#1.db", "news%201.db", "普通.db")
+            for name in names:
+                db_path = Path(tmp) / name
+                raw = sqlite3.connect(str(db_path))
+                raw.execute("CREATE TABLE t (x INTEGER)")
+                raw.execute("INSERT INTO t VALUES (1)")
+                raw.commit()
+                raw.close()
+                ro = dedupe_articles._open_readonly(db_path)
+                try:
+                    self.assertEqual(ro.execute("SELECT COUNT(*) FROM t").fetchone()[0], 1)
+                    with self.assertRaises(sqlite3.OperationalError):
+                        ro.execute("INSERT INTO t VALUES (2)")
+                finally:
+                    ro.close()
+            # 文件名里的 # / % 不能被当成 URI 片段或转义而创建出别的前缀文件。
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), sorted(names))
+
+    def test_apply_holds_write_lock_while_planning(self) -> None:
+        """--apply 在读取计划前就取写锁：读取后并发写入者无法插入修改，旧计划不会覆盖新正文。"""
+        import dedupe_articles
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "news.db")
+            writer = self._db(tmp)
+            writer.execute(
+                "INSERT INTO articles (source, url, title, content, content_length, status) "
+                "VALUES ('site', 'https://e.com/404', '404 Not Found', '404 Not Found openresty', 24, 'ok')"
+            )
+            writer.commit()
+            writer.close()
+            # 在 _plan 执行时用另一个连接尝试写入：应因写锁被占用而失败，
+            # 证明读取计划与后续更新处于同一写事务内。
+            other = sqlite3.connect(db_path, timeout=0.1)
+            original_plan = dedupe_articles._plan
+            observed: list[str] = []
+
+            def probing_plan(rows):
+                try:
+                    other.execute(
+                        "UPDATE articles SET content = '新正文', status = 'ok' "
+                        "WHERE url = 'https://e.com/404'"
+                    )
+                    other.commit()
+                    observed.append("written")
+                except sqlite3.OperationalError as exc:
+                    observed.append(str(exc))
+                return original_plan(rows)
+
+            runner = sqlite3.connect(db_path)
+            try:
+                with mock.patch.object(dedupe_articles, "_plan", side_effect=probing_plan):
+                    stats = dedupe_articles.apply_dedupe(runner, dry_run=False)
+                self.assertEqual(stats, {"error_pages": 1, "duplicates": 0})
+                self.assertEqual(len(observed), 1)
+                self.assertIn("locked", observed[0])
+                self.assertEqual(
+                    runner.execute(
+                        "SELECT status FROM articles WHERE url = 'https://e.com/404'"
+                    ).fetchone()[0],
+                    "no_content",
+                )
+            finally:
+                runner.close()
+                other.close()
 
 
 if __name__ == "__main__":

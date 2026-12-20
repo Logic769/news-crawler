@@ -182,8 +182,9 @@ class SchemeAndValidatorTest(unittest.TestCase):
         names = [type(item).__name__ for item in opener.call_args.args]
         self.assertIn("ProxyHandler", names)
         self.assertIn("_PinnedHTTPSHandler", names)
+        self.assertIn("_PinnedHTTPHandler", names)
 
-    def test_article_fetch_with_proxy_keeps_proxy_path(self) -> None:
+    def test_article_fetch_with_proxy_keeps_proxy_and_pins_non_proxied_hops(self) -> None:
         with (
             mock.patch.object(
                 url_extract.urllib.request,
@@ -200,10 +201,74 @@ class SchemeAndValidatorTest(unittest.TestCase):
                     url_validator=lambda _url: None,
                     pin_connection=False,
                 )
-        names = [type(item).__name__ for item in opener.call_args.args]
-        self.assertNotIn("_PinnedHTTPSHandler", names)
+        args = opener.call_args.args
+        names = [type(item).__name__ for item in args]
+        # 保留环境代理（ProxyHandler(None) 读取 getproxies()），同时装上 pinned
+        # handler 逐跳判断：命中代理的跳走代理，重定向后未命中代理的跳仍钉扎连接 IP。
+        self.assertIn("ProxyHandler", names)
+        proxy_handler = next(item for item in args if isinstance(item, urllib.request.ProxyHandler))
+        self.assertEqual(proxy_handler.proxies, {"https": "http://127.0.0.1:8888"})
+        self.assertIn("_PinnedHTTPSHandler", names)
+        self.assertIn("_PinnedHTTPHandler", names)
         self.assertIn("_ValidatingRedirectHandler", names)
-        self.assertIn("HTTPSHandler", names)
+
+    def test_pinned_handlers_pin_direct_hops_and_pass_proxied_hops(self) -> None:
+        # 逐跳判断：未设置代理的请求走 pinned 连接（连接层按真实 IP 校验）；
+        # 经 ProxyHandler 改写过的请求（HTTP 代理改写 selector、HTTPS 代理设置
+        # _tunnel_host）直接交给普通连接对象，由代理去连目标。
+        validator = lambda _url: None  # noqa: E731
+        direct = urllib.request.Request("https://example.com/a")
+        tunneled = urllib.request.Request("https://example.com/a")
+        tunneled.set_proxy("127.0.0.1:8888", "http")
+        http_direct = urllib.request.Request("http://example.com/a")
+        http_proxied = urllib.request.Request("http://example.com/a")
+        http_proxied.set_proxy("127.0.0.1:8888", "http")
+        self.assertFalse(url_extract._request_is_proxied(direct))
+        self.assertTrue(url_extract._request_is_proxied(tunneled))
+        self.assertFalse(url_extract._request_is_proxied(http_direct))
+        self.assertTrue(url_extract._request_is_proxied(http_proxied))
+
+        seen: list[object] = []
+        https_handler = url_extract._PinnedHTTPSHandler(validator, url_extract._SSL_CONTEXT)
+        http_handler = url_extract._PinnedHTTPHandler(validator)
+
+        def fake_https_do_open(http_class, req, **kw):  # noqa: ANN001
+            seen.append((http_class, kw.get("context"), req))
+            return object()
+
+        def fake_http_do_open(http_class, req, **kw):  # noqa: ANN001
+            seen.append((http_class, None, req))
+            return object()
+
+        with mock.patch.object(https_handler, "do_open", side_effect=fake_https_do_open):
+            https_handler.https_open(direct)
+            https_handler.https_open(tunneled)
+        with mock.patch.object(http_handler, "do_open", side_effect=fake_http_do_open):
+            http_handler.http_open(http_direct)
+            http_handler.http_open(http_proxied)
+        # 直连跳：pinned 连接类 + SSL 上下文；经代理跳：普通连接类。
+        self.assertTrue(callable(seen[0][0]) and seen[0][1] is not None)
+        self.assertIs(seen[1][0], url_extract.http.client.HTTPSConnection)
+        self.assertTrue(callable(seen[2][0]))
+        self.assertIs(seen[3][0], url_extract.http.client.HTTPConnection)
+
+    def test_pin_connection_true_disables_environment_proxy(self) -> None:
+        # API extract / 列表页等 pin_connection=True 的路径不读环境代理：
+        # 显式传 ProxyHandler({})，即使环境里配了代理也直连并校验真实 IP。
+        with (
+            mock.patch.object(
+                url_extract.urllib.request,
+                "getproxies",
+                return_value={"https": "http://127.0.0.1:8888"},
+            ),
+            mock.patch.object(url_extract.urllib.request, "build_opener") as opener,
+        ):
+            opener.return_value.open.side_effect = OSError("boom")
+            with self.assertRaises(OSError):
+                url_extract.fetch_html("https://example.com/a", url_validator=lambda _url: None)
+        args = opener.call_args.args
+        proxy_handler = next(item for item in args if isinstance(item, urllib.request.ProxyHandler))
+        self.assertEqual(proxy_handler.proxies, {})
 
     def test_proxy_detection_is_scheme_specific(self) -> None:
         with mock.patch.object(url_extract.urllib.request, "getproxies", return_value={"no": "x"}):
