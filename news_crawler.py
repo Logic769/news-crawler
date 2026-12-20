@@ -1921,53 +1921,12 @@ def source_configured_origins(source: dict[str, Any]) -> set[tuple[str, str, int
     return origins
 
 
-# 常见的二级公共后缀。不在表里的 2 字母 ccTLD 二级后缀（如未知的 co.xx）
-# 无法可靠判断注册域名，此时只接受精确主机或配置主机的子域名（保守拒绝）。
-_MULTI_PART_SUFFIXES = frozenset(
-    {
-        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "mil.cn",
-        "com.hk", "com.tw", "com.mo", "co.uk", "gov.uk", "ac.uk", "org.uk",
-        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "com.au", "net.au",
-        "org.au", "gov.au", "com.sg", "com.my", "com.br", "net.br", "org.br",
-        "gov.br", "co.kr", "or.kr", "go.kr", "ac.kr", "co.nz", "org.nz",
-        "govt.nz", "co.in", "gov.in", "nic.in", "ac.in", "com.mx", "com.tr",
-        "com.vn", "com.ph", "co.id", "co.th", "com.ar", "com.co", "com.pe",
-    }
-)
-
-
-def _site_root(host: str) -> str | None:
-    """Confidently-known registrable root for a configured host, or None.
-
-    只对能确定的受控多级公共后缀（如 gov.cn、com.br、co.uk 表中的条目）返回
-    根域；普通 gTLD 无法从字符串可靠区分普通域名与托管平台公共后缀
-    （如 blogspot.com、herokuapp.com），因此返回 None，由调用方只接受精确
-    主机及其子域名，避免把不同注册主体误判为同一来源。
-    """
-    lowered = host.lower().strip(".")
-    try:
-        ipaddress.ip_address(lowered)
-        return lowered
-    except ValueError:
-        pass
-    labels = lowered.split(".")
-    if len(labels) <= 2:
-        return None
-    suffix = ".".join(labels[-2:])
-    if suffix in _MULTI_PART_SUFFIXES and len(labels) >= 3:
-        return ".".join(labels[-3:])
-    return None
-
-
 def url_host_belongs_to_source(url: str, source: dict[str, Any]) -> bool:
     """Whether url's hostname belongs to one of the site config's declared hosts.
 
-    Accepts an exact configured host, a subdomain of a configured host, or a
-    host under the same confidently-known registrable root for controlled
-    multi-part suffixes (e.g. ``www.mof.gov.cn`` and ``nys.mof.gov.cn``). For
-    everything else (plain gTLDs, hosting platforms, unknown suffixes) only
-    the configured host and its subdomains are accepted, so unrelated
-    third-party URLs cannot be attributed to the configured source.
+    只接受配置主机本身或其子域名。不同注册主体可能共享同一多级公共后缀
+    （如 ``a.sp.gov.br`` 与 ``b.sp.gov.br``、``a.airline.aero`` 与
+    ``b.airline.aero``），仅凭后缀无法可靠判断归属，因此不做同根域合并。
     """
     origin = _url_origin(url)
     if origin is None:
@@ -1976,9 +1935,6 @@ def url_host_belongs_to_source(url: str, source: dict[str, Any]) -> bool:
     for configured_origin in source_configured_origins(source):
         configured_host = configured_origin[1].lower().strip(".")
         if host == configured_host or host.endswith("." + configured_host):
-            return True
-        root = _site_root(configured_host)
-        if root and (host == root or host.endswith("." + root)):
             return True
     return False
 

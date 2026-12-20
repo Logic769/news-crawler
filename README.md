@@ -343,7 +343,7 @@ curl http://localhost:8000/v1/jobs/<job_id>
 `crawl` 参数：`source`、`days`、`since`（`YYYY-MM-DD`）、`workers`、`limit_per_source`、`force`。
 `extract` 参数：`url`（必填）、`source`。
 
-指定 `source` 时，URL 及重定向后的最终主机必须属于该站点配置声明的源站（配置主机及其子域名；已知受控多级后缀下同根域名放行）（`list_url`/`list_urls`/`api`/`datastore` 等），否则作业失败且不写入；不确定归属时请留空 `source`（记为 `on_demand`）。
+指定 `source` 时，URL 及重定向后的最终主机必须属于该站点配置声明的源站（仅配置主机本身及其子域名，不做同根域合并）（`list_url`/`list_urls`/`api`/`datastore` 等），否则作业失败且不写入；不确定归属时请留空 `source`（记为 `on_demand`）。
 
 `extract` 的目标地址在提交时即校验：回环、内网与保留地址返回 `400`（除非设置 `NEWS_ALLOW_PRIVATE_URLS=1`）。抓取或抽取失败时作业状态为 `failed`，同时该 URL 在 `articles` 中留一条 `status=error` 记录，便于后续重试。
 

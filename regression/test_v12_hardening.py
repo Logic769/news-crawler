@@ -378,7 +378,7 @@ class ExtractSourceOwnershipTest(unittest.TestCase):
                 )
 
     def test_unknown_multi_part_suffix_is_rejected(self) -> None:
-        """公共后缀不在已知表里时不能把同后缀的其他站点当成同站点。"""
+        """公共后缀边界无法可靠判断时只接受配置主机及其子域名。"""
         source = {"list_url": "https://www.foo.co.zz/list"}
         self.assertTrue(
             news_crawler.url_host_belongs_to_source(
@@ -396,9 +396,39 @@ class ExtractSourceOwnershipTest(unittest.TestCase):
                 "https://www.evil.com.br/article", source_br
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             news_crawler.url_host_belongs_to_source(
                 "https://news.foo.com.br/article", source_br
+            )
+        )
+        self.assertTrue(
+            news_crawler.url_host_belongs_to_source(
+                "https://sub.www.foo.com.br/article", source_br
+            )
+        )
+
+    def test_long_multi_part_suffix_is_not_merged(self) -> None:
+        """三级公共后缀（如 sp.gov.br）下不同注册主体不能归入同一来源。"""
+        source = {"list_url": "https://a.sp.gov.br/list"}
+        self.assertFalse(
+            news_crawler.url_host_belongs_to_source(
+                "https://b.sp.gov.br/article", source
+            )
+        )
+        self.assertTrue(
+            news_crawler.url_host_belongs_to_source(
+                "https://sub.a.sp.gov.br/article", source
+            )
+        )
+        mof = {"list_url": "https://www.mof.gov.cn/list"}
+        self.assertFalse(
+            news_crawler.url_host_belongs_to_source(
+                "https://nys.mof.gov.cn/article", mof
+            )
+        )
+        self.assertTrue(
+            news_crawler.url_host_belongs_to_source(
+                "https://www.mof.gov.cn/article", mof
             )
         )
 
