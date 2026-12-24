@@ -47,8 +47,8 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     # 与 CI（.github/workflows/deploy-test.yml）保持一致，避免本地与 CI 结论不同。
-    "mypy==2.4.1",
-    "ruff==0.17.5",
+    "mypy==2.5.0",
+    "ruff==0.17.8",
 ]
 
 [tool.ruff]
