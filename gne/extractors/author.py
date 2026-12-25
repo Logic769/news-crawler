@@ -19,6 +19,9 @@ class AuthorExtractor:
     @staticmethod
     def _is_valid_author(text: str) -> bool:
         """Return whether the text looks like a real author name."""
+        if not isinstance(text, str):
+            return False
+        text = text.strip()
         if not text:
             return False
         if text.isdigit():
@@ -63,7 +66,25 @@ class AuthorExtractor:
         """Extract the author from XPath, JSON-LD, meta tags or text."""
         author_xpath = author_xpath or config.get("author", {}).get("xpath")
         if author_xpath:
-            return "".join(element.xpath(author_xpath))
+            try:
+                values = element.xpath(author_xpath)
+            except Exception:  # noqa: BLE001 - 配置错误不应中断整篇抽取
+                return ""
+            if isinstance(values, str):
+                return values.strip()
+            if not isinstance(values, list):
+                return ""
+            parts: list[str] = []
+            for value in values:
+                if isinstance(value, str):
+                    parts.append(value)
+                elif isinstance(getattr(value, "tag", None), str):
+                    parts.append(
+                        value.text_content()
+                        if hasattr(value, "text_content")
+                        else "".join(value.itertext())
+                    )
+            return "".join(parts).strip()
 
         json_ld_author = self.extract_from_json_ld(element)
         if json_ld_author:

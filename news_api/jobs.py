@@ -13,6 +13,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import article_archive
 from news_api.db import connect
 from news_api.settings import Settings
 from news_api.tasks import execute_job
@@ -91,6 +92,15 @@ class JobManager:
             conn.commit()
         if removed:
             LOG.info("清理 %s 条超过 %s 天的已完成作业", removed, JOB_RETENTION_DAYS)
+        # API-only 部署没有 crawler 的 cmd_run 入口，归档保留期也要在这里兑现：
+        # 过期快照移入 archive_trash/ 并删除索引（不是硬删除）。失败只记日志，
+        # 不影响作业队列清理。
+        try:
+            pruned = article_archive.prune_expired_archives(self._settings.db_path)
+            if pruned.get("moved"):
+                LOG.info("清理 %s 条超过保留期的原文归档", pruned["moved"])
+        except Exception:  # noqa: BLE001 - 归档清理失败不能堵住新作业提交
+            LOG.exception("清理过期原文归档失败，已跳过本次清理")
 
     def _maybe_cleanup(self) -> None:
         now = time.monotonic()
@@ -142,7 +152,8 @@ class JobManager:
             ).fetchone()
             if existing is not None:
                 conn.commit()
-                job = self.get(str(existing["id"]))
+                existing_id = str(existing["id"])
+                job = self.get(existing_id)
                 if job is not None:
                     return job
             pending = int(
@@ -183,15 +194,23 @@ class JobManager:
         future.add_done_callback(_forget)
 
     def _run(self, job_id: str) -> None:
-        with self._connection() as conn:
-            row = conn.execute("SELECT * FROM crawl_jobs WHERE id = ?", (job_id,)).fetchone()
-            if row is None or row["status"] != "queued":
-                return
-            claimed = conn.execute(
-                "UPDATE crawl_jobs SET status = ?, started_at = ? WHERE id = ? AND status = ?",
-                ("running", now_iso(), job_id, "queued"),
-            ).rowcount
-            conn.commit()
+        try:
+            with self._connection() as conn:
+                row = conn.execute("SELECT * FROM crawl_jobs WHERE id = ?", (job_id,)).fetchone()
+                if row is None or row["status"] != "queued":
+                    return
+                claimed = conn.execute(
+                    "UPDATE crawl_jobs SET status = ?, started_at = ? WHERE id = ? AND status = ?",
+                    ("running", now_iso(), job_id, "queued"),
+                ).rowcount
+                conn.commit()
+        except Exception as exc:  # 领取失败也要落 failed，否则行永久卡 queued
+            LOG.exception("任务 %s 领取失败", job_id)
+            try:
+                self._finish(job_id, "failed", error=f"作业领取失败: {exc}"[:2000])
+            except Exception:
+                LOG.exception("任务 %s 的领取失败状态写入失败", job_id)
+            return
         if not claimed:
             return
 
@@ -226,7 +245,7 @@ class JobManager:
         with self._connection() as conn:
             conn.execute(
                 "UPDATE crawl_jobs SET status = ?, result = ?, error = ?, finished_at = ? "
-                "WHERE id = ?",
+                "WHERE id = ? AND status IN ('queued', 'running')",
                 (
                     status,
                     json.dumps(result, ensure_ascii=False) if result is not None else None,

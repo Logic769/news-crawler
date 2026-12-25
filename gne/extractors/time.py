@@ -40,6 +40,11 @@ _LABELED_DATE_RE = re.compile(
 _LABELED_STOP_WORDS = re.compile(
     r"(?:详见|附件|会议|举行|活动|报名|召开|地点|联系|电话)"
 )
+_MAX_LABELED_DATE_NODES = 50
+_MAX_LABELED_WINDOW_CHARS = 500
+# 窗口恰好在 500 字处截断时，允许再向前多看至多这么多字符，让跨在边界上
+# 的日期能完整落入窗口（仍是有界窗口，不扫描全文）。
+_MAX_LABELED_DATE_LOOKAHEAD = 40
 
 
 class TimeExtractor:
@@ -349,14 +354,33 @@ class TimeExtractor:
                 yield str(tail)
             current = current.getparent()
 
-    def _labeled_window(self, node) -> str:
-        """取标签文本节点之后的有限窗口，不跨块级元素。"""
-        parts = [str(node)]
+    def _labeled_window(self, node, start: int = 0) -> str:
+        """取标签文本节点之后的有限窗口，不跨块级元素。
+
+        窗口上限 500 字；截断后最多再向前多看 40 个字符（可跨多个后续
+        文本节点累计），让恰好跨在边界上的日期能完整落入窗口，同时仍
+        是有界窗口、不扫描全文。
+        """
+        raw = str(node)
+        parts: list[str] = []
+        total = 0
+        limit = _MAX_LABELED_WINDOW_CHARS + _MAX_LABELED_DATE_LOOKAHEAD
+
+        def _append(text: str) -> bool:
+            nonlocal total
+            if not text or total >= limit:
+                return total >= limit
+            need = limit - total
+            piece = text[:need]
+            parts.append(piece)
+            total += len(piece)
+            return total >= limit
+
+        if _append(raw[start:]):
+            return "".join(parts)
         for text in self._iter_following_text(node):
-            parts.append(text)
-            window = "".join(parts)
-            if self._extract_date_value(window):
-                return window
+            if _append(text):
+                break
         return "".join(parts)
 
     @staticmethod
@@ -391,12 +415,21 @@ class TimeExtractor:
         """
         # 发布时间优先于更新时间；只有没有发布时间时才用更新时间。
         for labels in (("发布时间", "发布日期", "发布于"), ("更新时间",)):
+            attempts = 0
             for node in self._text_nodes(element):
                 text = str(node)
                 if not any(label in text for label in labels):
                     continue
-                window = self._labeled_window(node)
+                attempts += 1
+                if attempts > _MAX_LABELED_DATE_NODES:
+                    break
+                label_index = min(text.find(label) for label in labels if label in text)
+                window = self._labeled_window(node, label_index)
                 for labeled in _LABELED_DATE_RE.finditer(window):
+                    # 窗口后的前瞻字符只用于补全窗口内已开始的日期匹配：
+                    # 起点落在 500 字窗口之外的标签不参与匹配。
+                    if labeled.start() >= _MAX_LABELED_WINDOW_CHARS:
+                        break
                     date_text = self._trim_labeled_text(labeled.group(1))
                     result = self._extract_date_value(date_text)
                     if result:

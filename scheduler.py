@@ -76,6 +76,13 @@ def crawl_command(args: argparse.Namespace) -> list[str]:
     ]
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects for the API key-bearing insight request."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
 def trigger_analysis(url: str, api_key: str, limit: int = 1000, timeout: int = 15) -> bool:
     """采集成功后提交 insight 分析作业；失败只记日志，不影响下一轮采集。"""
     if not url:
@@ -93,7 +100,11 @@ def trigger_analysis(url: str, api_key: str, limit: int = 1000, timeout: int = 1
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        # 凭据头不随 3xx 跨源重定向泄漏；同时不走环境代理。
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirectHandler()
+        )
+        with opener.open(request, timeout=timeout) as response:
             body = response.read(500).decode("utf-8", "replace")
         LOG.info("已触发 insight 分析作业: HTTP %s %s", response.status, body)
         return True
@@ -126,7 +137,7 @@ class FileLock:
             else:
                 import fcntl
 
-                fcntl.flock(self._file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
             self._file.seek(0)
             self._file.truncate()
             self._file.write(str(os.getpid()).encode("ascii"))
@@ -152,7 +163,7 @@ class FileLock:
             else:
                 import fcntl
 
-                fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
         finally:
             self._file.close()
             self._file = None

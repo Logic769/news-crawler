@@ -132,6 +132,16 @@ def _timezones(request: Request) -> tuple[dict[str, str], str]:
     return load_timezones(settings.config_path, settings.timezone), settings.timezone
 
 
+def _validate_admin_list_url(value: str | None, settings: Settings) -> None:
+    """Admin 可配的 list_url 会进入 crawler 的 trusted origin，必须先过 SSRF 校验。"""
+    if value is None:
+        return
+    try:
+        ensure_url_allowed(value, allow_private=settings.allow_private_urls)
+    except UnsafeUrlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _bound(value: str | None, tz_name: str, *, end_of_day: bool) -> str | None:
     if not value:
         return None
@@ -323,7 +333,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def articles(
         request: Request,
         status: str = Query(
-            "ok", pattern="^(ok|old|no_content|unknown_date|error|all)$"
+            "ok", pattern="^(ok|old|duplicate|no_content|unknown_date|error|all)$"
         ),
         source: str | None = Query(None, max_length=100),
         published_from: str | None = Query(None, max_length=40),
@@ -450,10 +460,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "/v1/admin/sites", response_model=SiteConfigOut, status_code=201, dependencies=auth
     )
     def admin_create_site(payload: SiteConfigCreate, request: Request) -> dict[str, Any]:
+        settings = request.app.state.settings
+        _validate_admin_list_url(payload.list_url, settings)
         try:
             return config_store.create_site(
-                request.app.state.settings.config_path,
+                settings.config_path,
                 payload.model_dump(),
+                admin_managed=not settings.allow_private_urls,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -466,10 +479,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def admin_update_site(
         name: str, payload: SiteConfigUpdate, request: Request
     ) -> dict[str, Any]:
+        settings = request.app.state.settings
+        _validate_admin_list_url(payload.list_url, settings)
         values = payload.model_dump(exclude_none=True)
         try:
             updated = config_store.update_site(
-                request.app.state.settings.config_path, name, values
+                settings.config_path,
+                name,
+                values,
+                admin_managed=not settings.allow_private_urls,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

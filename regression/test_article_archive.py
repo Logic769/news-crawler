@@ -139,6 +139,25 @@ class ArticleArchiveTests(unittest.TestCase):
         self.assertEqual(1, len(moved))
         self.assertEqual("<html>old</html>", gzip.decompress(moved[0].read_bytes()).decode("utf-8"))
 
+    def test_prune_recovers_interrupted_move(self) -> None:
+        """文件已移入回收目录但索引未删（上次清理被中断）：补完索引删除。"""
+        article_id = self._save("<html>interrupted</html>")
+        item = article_archive.list_archives(self.db_path, article_id)[0]
+        source = article_archive.archive_root_for_db(self.db_path) / item["path"]
+        trash_root = article_archive.trash_root_for_db(self.db_path) / "20261220"
+        target = trash_root / item["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        article_archive.shutil.move(str(source), str(target))
+        result = article_archive.prune_expired_archives(
+            self.db_path,
+            retention_days=365,
+            now=dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=366),
+        )
+        self.assertEqual(1, result["moved"])
+        self.assertEqual(0, result["missing"])
+        self.assertEqual([], article_archive.list_archives(self.db_path, article_id))
+        self.assertTrue(target.is_file())
+
     def test_prune_keeps_missing_file_index(self) -> None:
         article_id = self._save("<html>missing</html>")
         item = article_archive.list_archives(self.db_path, article_id)[0]

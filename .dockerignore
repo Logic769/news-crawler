@@ -7,6 +7,21 @@
 venv
 env
 ENV
+.env
+.env.*
+**/.env
+**/.env.*
+.local
+.agents
+scripts
+docs
+host
+%SystemDrive%
+data;C
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.tmp_smoke
 
 # Python 缓存与构建产物（递归匹配子目录）
 **/__pycache__
@@ -31,6 +46,13 @@ sources.local.json
 sources.example.json
 backups
 tmp_validation
+archive
+archive_trash
+*.pem
+*.key
+**/*.pem
+**/*.key
+*.pid
 
 .DS_Store
 

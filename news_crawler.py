@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import datetime as dt
 import hashlib
 import ipaddress
@@ -27,7 +28,7 @@ import urllib.error
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import lxml.html
@@ -41,6 +42,7 @@ from url_extract import (
     BROWSER_FALLBACK_HTTP_CODES,
     MIN_CONTENT_LENGTH,
     close_thread_browser,
+    content_is_error_page,
     content_is_too_short,
     extract_from_html,
     fetch_html,
@@ -55,7 +57,9 @@ DEFAULT_DB_FILE = "news.db"
 # 锁等待时长与 sqlite3.connect(timeout=...) 保持一致，避免 PRAGMA 把
 # 30s 的连接超时悄悄压成 5s（并发写时更早报 database is locked）。
 DB_BUSY_TIMEOUT_MS = 30000
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
+# HTTP 200 返回错误页时 no_content 行的 error 文案（dedupe_articles.py 复用）。
+ERROR_PAGE_MESSAGE = "页面为错误页（HTTP 200 返回错误页）"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS articles (
@@ -84,6 +88,8 @@ CREATE TABLE IF NOT EXISTS articles (
     author       TEXT,
     content      TEXT,
     content_length INTEGER,
+    -- 正文内容指纹（sha256，忽略空白差异），用于同站点多 URL 指向同一内容时去重。
+    content_hash TEXT,
     raw_content  TEXT,
     -- 清洗后的正文 HTML（白名单标签/属性），供前端富文本渲染；历史行补列后为 NULL。
     body_html    TEXT,
@@ -148,6 +154,13 @@ _PERFORMANCE_INDEX_SQL = (
     # v8：项目申报公告按 deadline 排序/过滤（项目行 publish_time 为空）。
     "CREATE INDEX IF NOT EXISTS idx_articles_deadline "
     "ON articles(deadline)",
+    # v11：同站点内容指纹去重（查找已入库的同内容 ok 行）。
+    "CREATE INDEX IF NOT EXISTS idx_articles_source_content_hash "
+    "ON articles(source, content_hash)",
+    # v12：init_db 每次启动检查指纹缺口时只扫描真正缺指纹的行，避免全表扫描。
+    "CREATE INDEX IF NOT EXISTS idx_articles_content_hash_gap "
+    "ON articles(content_hash) "
+    "WHERE content_hash IS NULL AND content IS NOT NULL AND content <> ''",
 )
 
 
@@ -159,6 +172,98 @@ def article_id_for(source: str, url: str) -> str:
     """Return a stable, URL-safe article id derived from source + url."""
     digest = hashlib.sha256(f"{source}\x1f{url}".encode()).hexdigest()
     return digest[:32]
+
+
+def content_hash_for(title: str | None, content: str | None) -> str:
+    """正文内容指纹（sha256）：同站点多个 URL 指向同一内容时据此去重。
+
+    正文不足 MIN_CONTENT_LENGTH 时信息量太低，单独用正文哈希容易把不同文章
+    共用的短模板/占位文本误判为重复，因此短正文要求标题也完全相同才生成
+    指纹；空正文返回空串（不参与去重）。
+    """
+    body = clean_text(content)
+    if not body:
+        return ""
+    if len(body) < MIN_CONTENT_LENGTH:
+        head = clean_title(title)
+        if not head:
+            return ""
+        material = f"{head}\x1f{body}"
+    else:
+        material = body
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def find_duplicate_target(
+    conn: sqlite3.Connection,
+    source: str,
+    url: str,
+    title: str | None,
+    content: str | None,
+) -> tuple[str, str]:
+    """计算内容指纹并查找同站点的规范行，返回 (content_hash, 规范行 URL)。
+
+    规范行是同一 source 下 content_hash 相同、状态为 ok 且 rowid 最小的一行：
+    老库里已存在的多份重复内容在 --force 重抓时会稳定收敛到最早入库的那条，
+    与本次处理顺序无关。当前 URL 本身就是规范行（或尚无规范行）时第二个
+    返回值为空串，表示正常入库为 ok。
+    """
+    content_hash = content_hash_for(title, content)
+    if not content_hash:
+        return "", ""
+    row = conn.execute(
+        "SELECT url FROM articles WHERE source = ? AND content_hash = ? "
+        "AND status = 'ok' ORDER BY rowid LIMIT 1",
+        (source, content_hash),
+    ).fetchone()
+    if row is None:
+        # 混合版本运行期间，旧写入者改正文后触发器会把指纹清成 NULL（本轮
+        # 初始化之后产生的缺口）：按当前正文重算同站点缺口行并比对，命中即
+        # 修复指纹并作为规范行参与裁决，避免同一正文再落一个 ok。
+        gap_rows = conn.execute(
+            "SELECT rowid, url, title, list_title, content FROM articles "
+            "WHERE source = ? AND status = 'ok' AND content_hash IS NULL "
+            "AND content IS NOT NULL AND content <> '' ORDER BY rowid",
+            (source,),
+        ).fetchall()
+        for gap_rowid, gap_url, gap_title, gap_list_title, gap_content in gap_rows:
+            if content_hash_for(gap_title or gap_list_title, gap_content) == content_hash:
+                conn.execute(
+                    "UPDATE articles SET content_hash = ? WHERE rowid = ?",
+                    (content_hash, gap_rowid),
+                )
+                row = (gap_url,)
+                break
+    if row is None or str(row[0]) == url:
+        return content_hash, ""
+    return content_hash, str(row[0])
+
+
+@contextlib.contextmanager
+def write_transaction(conn: sqlite3.Connection):
+    """Run a block inside one serialized write transaction.
+
+    使用 BEGIN IMMEDIATE 先取得写锁，保证「查规范行 → 写入」不会被其他
+    连接（API 作业或另一个 crawler 进程）穿插；连接已在事务中时退化为
+    SAVEPOINT，不替调用方提交外层事务。
+    """
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT news_write")
+        try:
+            yield
+        except BaseException:
+            conn.execute("ROLLBACK TO news_write")
+            conn.execute("RELEASE news_write")
+            raise
+        conn.execute("RELEASE news_write")
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
 
 
 def get_timezone(name: str | None):
@@ -408,15 +513,28 @@ def parse_datetime(
         return now - dt.timedelta(days=2)
 
     if date_format:
+        fmt_has_year = "%Y" in date_format or "%y" in date_format or "%G" in date_format
+        parsed = None
         try:
             parsed = dt.datetime.strptime(text, date_format)
-            # 格式串不含年份（如 %m月%d日）时 strptime 会得到 1900 年；
-            # 调用方给了基准年时必须替换，否则截止时间会被误判为早已过期。
-            if reference_year is not None and "%Y" not in date_format and "%y" not in date_format:
-                parsed = parsed.replace(year=reference_year)
-            return _finalize(parsed.replace(tzinfo=tz))
         except ValueError:
-            pass
+            # %m-%d/%m%d 这类无年份格式按 1900 年解析，非闰年 0229 会在
+            # 上方 strptime 里先抛错，走不到年份替换；用闰年 2000 做基准。
+            if not fmt_has_year:
+                try:
+                    parsed = dt.datetime.strptime(f"2000-{text}", f"%Y-{date_format}")
+                except ValueError:
+                    parsed = None
+        if parsed is not None:
+            if not fmt_has_year:
+                year = reference_year if reference_year is not None else now.year
+                try:
+                    parsed = parsed.replace(year=year)
+                except ValueError:
+                    return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=tz)
+            return _finalize(parsed)
 
     # Day-first format used by some university sites: 04 2026.09
     day_first = re.search(
@@ -640,7 +758,8 @@ def parse_deadline_after(
         last_year = max(local_reference.year + 3, upper.year)
         years = range(first_year, last_year + 1)
     else:
-        years = range(local_reference.year, local_reference.year + 4)
+        # 参考日期在闰年 2 月 29 日之后时，下一个合法闰日可能在第 4 年。
+        years = range(local_reference.year, local_reference.year + 5)
     for year in years:
         parsed = parse_datetime(
             text,
@@ -716,6 +835,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         row[0]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
     }
+    trigger_names = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+    }
     # 只有“版本号到位、列齐全、性能索引齐全”才跳过迁移：手工改库、降级、
     # 中途异常都可能让 user_version 已置位而结构缺失，此时早退会让后续
     # INSERT/SELECT 报错或让查询退化成全表排序。
@@ -724,6 +847,16 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     # article_id 唯一索引与 crawl_jobs 去重索引同样是结构的一部分：缺了它们
     # 早退会让 article_id 失去唯一约束、作业去重失效，因此一并校验。
     required_indexes |= {"idx_articles_article_id", "idx_crawl_jobs_dedupe"}
+    # 正文非空但 content_hash 为 NULL 才需要回填；回填后无法生成指纹的行
+    # （短正文且无标题）写空串作为「已计算、不参与去重」的标记，避免每次
+    # 启动都把这类行当成缺口、反复全表扫描并重跑回填。
+    has_hash_gap = bool(
+        "content_hash" in columns
+        and conn.execute(
+            "SELECT 1 FROM articles WHERE content_hash IS NULL "
+            "AND content IS NOT NULL AND content <> '' LIMIT 1"
+        ).fetchone()
+    )
     if (
         version >= SCHEMA_VERSION
         and {
@@ -740,8 +873,11 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
             "deadline",
             "deadline_raw",
             "project_status",
+            "content_hash",
         } <= columns
         and required_indexes <= indexes
+        and "trg_articles_content_hash_sync" in trigger_names
+        and not has_hash_gap
     ):
         return
     if "article_id" not in columns:
@@ -769,6 +905,9 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     # v9：正文 HTML 富文本。只补列，历史行不回填（原文已不可得）。
     if "body_html" not in columns:
         conn.execute("ALTER TABLE articles ADD COLUMN body_html TEXT")
+    # v11：正文内容指纹（同站点多 URL 指向同一内容时去重）；老库补列后回填。
+    if "content_hash" not in columns:
+        conn.execute("ALTER TABLE articles ADD COLUMN content_hash TEXT")
 
     # 分批回填，避免大库一次性 fetchall 占满内存；仍在同一事务内，保证
     # article_id 全部回填后才会置位 user_version。用 rowid 键集分页而不是
@@ -794,6 +933,54 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         "UPDATE articles SET content_length = length(content) "
         "WHERE content_length IS NULL AND content IS NOT NULL"
     )
+    # 回填 content_hash（v11）：按行内标题与正文计算，空正文的行保持 NULL；
+    # 无法生成指纹的行（短正文且无标题）写空串，标记已计算过。
+    last_rowid = -1
+    while True:
+        batch = conn.execute(
+            "SELECT rowid, title, list_title, content FROM articles "
+            "WHERE content_hash IS NULL "
+            "AND content IS NOT NULL AND content <> '' AND rowid > ? "
+            "ORDER BY rowid LIMIT 2000",
+            (last_rowid,),
+        ).fetchall()
+        if not batch:
+            break
+        updates = [
+            (content_hash_for(title or list_title, content), rowid)
+            for rowid, title, list_title, content in batch
+        ]
+        conn.executemany(
+            "UPDATE articles SET content_hash = ? WHERE rowid = ?", updates
+        )
+        last_rowid = batch[-1][0]
+    # v12：旧版本程序（v10）可能绕过指纹约定改写正文而保留旧 content_hash。
+    # 仅在从旧版本升级时一次性校验非空指纹与当前正文/有效标题是否一致，
+    # 不一致则重算；之后由 trg_articles_content_hash_sync 触发器在正文或
+    # 短正文有效标题变化且指纹未同步时将 content_hash 置 NULL，回到 v11 的
+    # 增量缺口回填路径，避免已升级库每次启动都全表重算。
+    if version < 12:
+        last_rowid = -1
+        while True:
+            batch = conn.execute(
+                "SELECT rowid, title, list_title, content, content_hash FROM articles "
+                "WHERE content IS NOT NULL AND content <> '' "
+                "AND content_hash IS NOT NULL AND rowid > ? "
+                "ORDER BY rowid LIMIT 2000",
+                (last_rowid,),
+            ).fetchall()
+            if not batch:
+                break
+            updates = []
+            for rowid, title, list_title, content, stored_hash in batch:
+                computed = content_hash_for(title or list_title, content)
+                if computed != stored_hash:
+                    updates.append((computed, rowid))
+            if updates:
+                conn.executemany(
+                    "UPDATE articles SET content_hash = ? WHERE rowid = ?", updates
+                )
+            last_rowid = batch[-1][0]
     # 回填 publish_time_utc：按每行自己的 timezone 换算，缺 timezone 的行保持
     # NULL（查询侧对 NULL 回退旧的墙钟比较，行为与升级前一致）。
     last_rowid = -1
@@ -829,6 +1016,20 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     # 查询性能索引（v3 引入）：老库升级时补建；新建库 user_version=0 同样走这里。
     for statement in _PERFORMANCE_INDEX_SQL:
         conn.execute(statement)
+    # v12：任何写入者（包括只认识 v10 的旧版本程序）改了正文却没同步
+    # content_hash 时，把指纹清回 NULL，避免旧指纹把不同正文误判为重复；
+    # 短正文的指纹还包含标题，标题变化同样需要失效。
+    conn.execute("DROP TRIGGER IF EXISTS trg_articles_content_hash_sync")
+    conn.execute(
+        "CREATE TRIGGER trg_articles_content_hash_sync "
+        "AFTER UPDATE OF content, title, list_title ON articles "
+        "WHEN NEW.content_hash IS OLD.content_hash AND ("
+        "NEW.content IS NOT OLD.content OR ("
+        "length(COALESCE(NEW.content, '')) < 100 AND "
+        "COALESCE(NULLIF(NEW.title, ''), NEW.list_title) IS NOT "
+        "COALESCE(NULLIF(OLD.title, ''), OLD.list_title))) "
+        "BEGIN UPDATE articles SET content_hash = NULL WHERE rowid = NEW.rowid; END"
+    )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -956,6 +1157,7 @@ _API_METHODS = ("GET", "POST")
 # 归一化结果的内部标记：让 _api_settings 可以幂等调用（load_config 与
 # collect 各一次），不重复打告警、不重复解析。
 _API_NORMALIZED_FLAG = "_normalized"
+_DATASTORE_NORMALIZED_FLAG = "_normalized"
 
 
 def _dig(data: Any, path: str) -> Any:
@@ -978,6 +1180,11 @@ def _dig(data: Any, path: str) -> Any:
         if current is None:
             return None
     return current
+
+
+def _api_string(value: Any) -> str:
+    """接口字段转展示/占位字符串：只把 None 视为缺失，0/False 原样保留。"""
+    return "" if value is None else str(value).strip()
 
 
 def _api_settings(source: dict) -> dict[str, Any] | None:
@@ -1022,9 +1229,11 @@ def _api_settings(source: dict) -> dict[str, Any] | None:
     elif headers_raw is not None:
         LOG.warning("站点 %r 的 api.headers 不是对象，已忽略", name)
     items_path = str(raw.get("items_path") or "").strip()
-    if not items_path:
+    html_path = str(raw.get("html_path") or "").strip()
+    root_array = _config_bool(raw, "root_array", False, prefix="api")
+    if not items_path and not html_path and not root_array:
         LOG.error(
-            "站点 %r 的 api.items_path 为空：无法定位条目数组，该站点不会有数据",
+            "站点 %r 的 api.items_path 为空且未配置 html_path/root_array：无法定位条目，该站点不会有数据",
             name,
         )
     api_url = str(raw.get("url") or "").strip()
@@ -1034,19 +1243,63 @@ def _api_settings(source: dict) -> dict[str, Any] | None:
         # 默认取接口自身的 scheme://host[:port]/ 作基准；与接口不同域时
         # 由显式 base_url 覆盖。
         base_url = _origin_prefix(api_url)
+    detail_payload_value = raw.get("detail_payload")
+    detail_url = str(raw.get("detail_url") or "").strip()
+    if html_path and detail_url:
+        # html_path 走 parse_list_items，条目只有 title/url/date，没有接口 id；
+        # 详情模板里的 {id} 无法展开，固定 URL 又会让所有条目抓同一页。
+        LOG.warning(
+            "站点 %r 同时配置 api.html_path 与 api.detail_url：HTML 片段条目没有 id，detail_url 无法逐条展开，已禁用",
+            name,
+        )
+        detail_url = ""
+    payload_format = str(raw.get("payload_format") or "json").strip().lower()
+    if payload_format not in {"json", "form"}:
+        LOG.warning(
+            "站点 %r 的 api.payload_format=%r 不支持（可选 json/form），回退为 json",
+            name,
+            raw.get("payload_format"),
+        )
+        payload_format = "json"
+    detail_method = str(raw.get("detail_method") or "POST").strip().upper()
+    if detail_method not in _API_METHODS:
+        LOG.warning(
+            "站点 %r 的 api.detail_method=%r 不支持（可选 GET/POST），回退为 POST",
+            name,
+            raw.get("detail_method"),
+        )
+        detail_method = "POST"
+    if detail_payload_value is not None and not isinstance(detail_payload_value, dict):
+        LOG.warning("站点 %r 的 api.detail_payload 不是对象，已忽略", name)
+        detail_payload = {}
+    else:
+        detail_payload = dict(detail_payload_value) if isinstance(detail_payload_value, dict) else {}
+    page_param_mode = str(raw.get("page_param_mode") or "page").strip().lower()
+    if page_param_mode not in {"page", "offset"}:
+        LOG.warning(
+            "站点 %r 的 api.page_param_mode=%r 不支持（可选 page/offset），回退为 page",
+            name,
+            raw.get("page_param_mode"),
+        )
+        page_param_mode = "page"
     return {
         _API_NORMALIZED_FLAG: True,
         "url": api_url,
         "base_url": base_url,
         "method": method,
         "payload": payload,
+        "payload_format": payload_format,
         "headers": headers,
         "items_path": items_path,
+        "html_path": html_path,
+        "root_array": root_array,
+        "item_path": str(raw.get("item_path") or "").strip(),
         "total_path": str(raw.get("total_path") or "").strip(),
         "page_param": str(raw.get("page_param") or "pageNum").strip(),
+        "page_param_mode": page_param_mode,
         "page_size_param": str(raw.get("page_size_param") or "pageSize").strip(),
         "page_size": _config_int(raw, "page_size", 20, 1, 500, prefix="api"),
-        "start_page": _config_int(raw, "start_page", 1, 1, 10000, prefix="api"),
+        "start_page": _config_int(raw, "start_page", 1, 0, 10000, prefix="api"),
         "max_pages": _config_int(raw, "max_pages", 20, 1, 500, prefix="api"),
         "url_field": str(raw.get("url_field") or "originalURL").strip(),
         "url_template": str(raw.get("url_template") or "").strip(),
@@ -1055,6 +1308,14 @@ def _api_settings(source: dict) -> dict[str, Any] | None:
         "date_field": str(raw.get("date_field") or "publishTime").strip(),
         "date_format": str(raw.get("date_format") or "").strip() or None,
         "content_field": str(raw.get("content_field") or "content").strip(),
+        "detail_url": detail_url,
+        "detail_method": detail_method,
+        "detail_payload": detail_payload,
+        "detail_content_field": str(raw.get("detail_content_field") or "content").strip(),
+        "detail_content_is_html": _config_bool(
+            raw, "detail_content_is_html", True, prefix="api"
+        ),
+        "legacy_ssl": _config_bool(raw, "legacy_ssl", False, prefix="api"),
         "author_field": str(raw.get("author_field") or "").strip(),
         "content_is_html": _config_bool(
             raw, "content_is_html", True, prefix="api"
@@ -1065,6 +1326,87 @@ def _api_settings(source: dict) -> dict[str, Any] | None:
         "stop_after_known_pages": _config_int(
             raw, "stop_after_known_pages", 0, 0, 100, prefix="api"
         ),
+    }
+
+
+
+def _datastore_settings(source: dict) -> dict[str, Any] | None:
+    """归一化“datastore 列表源”配置，返回 None 表示该站点不是这种源。
+
+    适用于大汉版通等 CMS：首页把列表条目以 CDATA 形式嵌在 script 里，
+    后续页必须 POST 到 dataproxy.jsp 才能拿到 XML。配置放在 source["datastore"]，
+    与 source["api"] 互斥；采集入口会自动分派。
+    """
+    raw = source.get("datastore")
+    if raw is None:
+        return None
+    if isinstance(raw, dict) and raw.get(_DATASTORE_NORMALIZED_FLAG):
+        return raw
+    name = source.get("name")
+    if not isinstance(raw, dict):
+        LOG.error("站点 %r 的 datastore 不是对象，已按空配置处理", name)
+        raw = {}
+    params_raw = raw.get("params")
+    if params_raw is None:
+        params: dict[str, str] = {}
+    elif isinstance(params_raw, dict):
+        params = {str(key): str(value) for key, value in params_raw.items()}
+    else:
+        LOG.warning("站点 %r 的 datastore.params 不是对象，已忽略", name)
+        params = {}
+    payload_raw = raw.get("payload")
+    if payload_raw is None:
+        payload: dict[str, str] = {}
+    elif isinstance(payload_raw, dict):
+        payload = {str(key): str(value) for key, value in payload_raw.items()}
+    else:
+        LOG.warning("站点 %r 的 datastore.payload 不是对象，已忽略", name)
+        payload = {}
+    headers_raw = raw.get("headers")
+    if headers_raw is None:
+        headers: dict[str, str] = {}
+    elif isinstance(headers_raw, dict):
+        headers = {str(key): str(value) for key, value in headers_raw.items()}
+    else:
+        LOG.warning("站点 %r 的 datastore.headers 不是对象，已忽略", name)
+        headers = {}
+    url = str(raw.get("url") or "").strip()
+    base_url = str(raw.get("base_url") or "").strip() or _origin_prefix(url)
+    method = str(raw.get("method") or "POST").strip().upper()
+    if method not in _API_METHODS:
+        LOG.warning(
+            "站点 %r 的 datastore.method=%r 不支持（可选 GET/POST），回退为 POST",
+            name,
+            raw.get("method"),
+        )
+        method = "POST"
+    return {
+        _DATASTORE_NORMALIZED_FLAG: True,
+        "url": url,
+        "base_url": base_url,
+        "method": method,
+        "params": params,
+        "payload": payload,
+        "headers": headers,
+        "page_size": _config_int(raw, "page_size", 25, 1, 500, prefix="datastore"),
+        "total": _config_int(raw, "total", 0, 0, 10**9, prefix="datastore"),
+        "max_pages": _config_int(raw, "max_pages", 0, 0, 500, prefix="datastore"),
+        "start_record_param": str(raw.get("start_record_param") or "startrecord").strip(),
+        "end_record_param": str(raw.get("end_record_param") or "endrecord").strip(),
+        "per_page_param": str(raw.get("per_page_param") or "perpage").strip(),
+        "record_regex": str(
+            raw.get("record_regex")
+            or r"<record>\s*<!\[CDATA\[(.*?)\]\]>\s*</record>"
+        ),
+        "total_regex": str(raw.get("total_regex") or r"<totalrecord>(\d+)</totalrecord>"),
+        "item_xpath": str(raw.get("item_xpath") or "//li").strip() or "//li",
+        "stop_when_older_than_cutoff": _config_bool(
+            raw, "stop_when_older_than_cutoff", True, prefix="datastore"
+        ),
+        "stop_after_known_pages": _config_int(
+            raw, "stop_after_known_pages", 0, 0, 100, prefix="datastore"
+        ),
+        "legacy_ssl": _config_bool(raw, "legacy_ssl", False, prefix="datastore"),
     }
 
 
@@ -1152,6 +1494,22 @@ def load_config(path: str) -> dict:
                 source[field_name] = _validate_xpath_field(
                     source.get("name"), source.get(field_name), field_name
                 )
+        body_mode = str(source.get("article_body_mode") or "").strip().lower()
+        if body_mode not in ("", "container"):
+            LOG.warning(
+                "站点 %r 的 article_body_mode %r 不受支持，按默认 GNE 密度算法处理",
+                source.get("name"),
+                source.get("article_body_mode"),
+            )
+            body_mode = ""
+        if body_mode == "container" and not source.get("article_body_xpath"):
+            LOG.warning(
+                "站点 %r 配置了 article_body_mode=container 但没有 article_body_xpath，"
+                "将退回默认 GNE 密度算法",
+                source.get("name"),
+            )
+            body_mode = ""
+        source["article_body_mode"] = body_mode
         # 项目申报特化：deadline_xpath / project_status_xpath 与标题时间 XPath
         # 走同一套校验（非法或标量表达式直接忽略，不中断整站抓取）。
         for field_name in ("deadline_xpath", "project_status_xpath"):
@@ -1205,12 +1563,20 @@ def load_config(path: str) -> dict:
         api_settings = _api_settings(source)
         if api_settings is not None:
             source["api"] = api_settings
-            if not api_settings["items_path"]:
+            if (
+                not api_settings["items_path"]
+                and not api_settings["html_path"]
+                and not api_settings["root_array"]
+            ):
                 LOG.warning(
-                    "站点 %r 是接口型源但 items_path 为空，抓取不会得到条目",
+                    "站点 %r 是接口型源但 items_path 为空且未配置 html_path/root_array，抓取不会得到条目",
                     source.get("name"),
                 )
-            if not api_settings["url_field"] and not api_settings["url_template"]:
+            if (
+                not api_settings["html_path"]
+                and not api_settings["url_field"]
+                and not api_settings["url_template"]
+            ):
                 LOG.warning(
                     "站点 %r 是接口型源但既没有 url_field 也没有 url_template，"
                     "条目将没有可用链接（下游按 id 识别会失败）",
@@ -1236,6 +1602,29 @@ def load_config(path: str) -> dict:
                     "接口正文与截止时间都不会被采用，请改成新闻模式或去掉 api",
                     source.get("name"),
                 )
+        datastore_settings = _datastore_settings(source)
+        if datastore_settings is not None:
+            source["datastore"] = datastore_settings
+            if source.get("api") is not None:
+                LOG.warning(
+                    "站点 %r 同时配置了 api 与 datastore：按 datastore 采集，api 配置被忽略",
+                    source.get("name"),
+                )
+            if not datastore_settings["url"]:
+                LOG.error(
+                    "站点 %r 是 datastore 源但没有 datastore.url，该站点不会有数据",
+                    source.get("name"),
+                )
+            if not source.get("list_url"):
+                LOG.warning(
+                    "站点 %r 是 datastore 源但没有 list_url，首页无法读取",
+                    source.get("name"),
+                )
+            if source.get("list_urls"):
+                LOG.warning(
+                    "站点 %r 是 datastore 源，list_urls 不参与采集",
+                    source.get("name"),
+                )
         source.setdefault("date_skew_days", data["date_skew_days"])
         try:
             raw_skew = source["date_skew_days"]
@@ -1259,6 +1648,20 @@ def normalize_xpath(xpath: str) -> str:
     if xpath.startswith("//"):
         return "." + xpath
     return xpath
+
+
+def _is_http_url(value: str) -> bool:
+    try:
+        return urlsplit(value).scheme.lower() in ("http", "https")
+    except ValueError:
+        return False
+
+
+def _safe_join_url(base_url: str, href: str) -> str:
+    try:
+        return urljoin(base_url, href)
+    except ValueError:
+        return ""
 
 
 def xpath_text(node, xpath: str | None) -> str:
@@ -1304,6 +1707,15 @@ def xpath_href(node, xpath: str | None) -> str:
     return ""
 
 
+def _count_list_nodes(html: str, source: dict) -> int:
+    try:
+        doc = lxml.html.fromstring(html)
+        nodes = doc.xpath(source["item_xpath"])
+    except Exception:  # noqa: BLE001 - 与 parse_list_items 相同的容错口径
+        return 0
+    return len(nodes) if isinstance(nodes, list) else 0
+
+
 def parse_list_items(html: str, source: dict, base_url: str) -> list[dict]:
     doc = lxml.html.fromstring(html)
     try:
@@ -1335,7 +1747,9 @@ def parse_list_items(html: str, source: dict, base_url: str) -> list[dict]:
             continue
         if not href:
             continue
-        url = urljoin(base_url, href)
+        url = _safe_join_url(base_url, href)
+        if not _is_http_url(url):
+            continue
         if url in seen:
             continue
         seen.add(url)
@@ -1445,7 +1859,7 @@ def _url_origin(value: str) -> tuple[str, str, int] | None:
     if scheme not in ("http", "https") or not host:
         return None
     try:
-        port = parts.port or (443 if scheme == "https" else 80)
+        port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
     except ValueError:
         return None
     return scheme, host, port
@@ -1474,25 +1888,113 @@ def _origin_prefix(value: str) -> str:
 _TRUSTED_ENDPOINT_RETRY_SECONDS = 60.0
 
 
+def _admin_managed_list_url(source: dict) -> list[Any]:
+    raw = source.get("_admin_managed_list_url")
+    return [raw] if raw else []
+
+
+def source_configured_origins(source: dict[str, Any]) -> set[tuple[str, str, int]]:
+    """All origins a site config declares (list pages, API/detail, datastore)."""
+    urls: list[Any] = []
+    list_urls = source.get("list_urls") or []
+    if isinstance(list_urls, (list, tuple)):
+        urls.extend(list_urls)
+    if source.get("list_url"):
+        urls.append(source["list_url"])
+    for block_name in ("api", "datastore"):
+        block = source.get(block_name)
+        if isinstance(block, dict):
+            base_url = str(block.get("base_url") or "")
+            for field in ("url", "detail_url", "base_url", "url_template"):
+                value = block.get(field)
+                if not value:
+                    continue
+                text = str(value)
+                if field == "url_template" and text.startswith("/") and base_url:
+                    text = urljoin(base_url.rstrip("/") + "/", text.lstrip("/"))
+                urls.append(text)
+    origins: set[tuple[str, str, int]] = set()
+    for raw in urls:
+        origin = _url_origin(str(raw))
+        if origin is not None:
+            origins.add(origin)
+    return origins
+
+
+def url_host_belongs_to_source(url: str, source: dict[str, Any]) -> bool:
+    """Whether url's hostname belongs to one of the site config's declared hosts.
+
+    只接受配置主机本身或其子域名。不同注册主体可能共享同一多级公共后缀
+    （如 ``a.sp.gov.br`` 与 ``b.sp.gov.br``、``a.airline.aero`` 与
+    ``b.airline.aero``），仅凭后缀无法可靠判断归属，因此不做同根域合并。
+    """
+    origin = _url_origin(url)
+    if origin is None:
+        return False
+    host = origin[1].lower().strip(".")
+    for configured_origin in source_configured_origins(source):
+        configured_host = configured_origin[1].lower().strip(".")
+        if host == configured_host or host.endswith("." + configured_host):
+            return True
+    return False
+
+
 def _pagination_url_validator(source: dict) -> Callable[[str], None]:
     """Build an SSRF guard for a site's list pages and browser subrequests."""
     configured: list[Any] = list(source.get("list_urls") or [])
     if source.get("list_url"):
         configured.append(source["list_url"])
-    return _trusted_url_validator(configured)
+    datastore = source.get("datastore")
+    if isinstance(datastore, dict) and datastore.get("url"):
+        configured.append(datastore["url"])
+    return _trusted_url_validator(
+        configured,
+        require_public_for_trusted=bool(source.get("_admin_managed")),
+        require_public_for_urls=_admin_managed_list_url(source),
+    )
+
+
+def _article_url_validator(source: dict) -> Callable[[str], None]:
+    """SSRF guard for article detail URLs derived from site/API/datastore config."""
+    configured: list[Any] = []
+    list_urls = source.get("list_urls") or []
+    if isinstance(list_urls, (list, tuple)):
+        configured.extend(list_urls)
+    if source.get("list_url"):
+        configured.append(source["list_url"])
+    for block_name in ("api", "datastore"):
+        block = source.get(block_name)
+        if isinstance(block, dict):
+            for field in ("url", "detail_url", "base_url", "url_template"):
+                if block.get(field):
+                    configured.append(block[field])
+    return _trusted_url_validator(
+        configured,
+        require_public_for_trusted=bool(source.get("_admin_managed")),
+        require_public_for_urls=_admin_managed_list_url(source),
+    )
 
 
 def _api_url_validator(settings: dict[str, Any]) -> Callable[[str], None]:
-    """接口型源的重定向目标校验，以配置的 api.url 为可信锚点。
-
-    接口型源没有 list_url，不能复用 _pagination_url_validator；但 api.url
-    同样是配置里写死的可信目标，用它承接受同一套策略：只有该 origin 允许
-    内网地址，其余目标必须是公网 http 80 / https 443。
-    """
+    """列表请求只信任显式配置的 api.url，不继承文章链接配置的源站。"""
     return _trusted_url_validator([str(settings.get("url") or "")])
 
 
-def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
+def _api_detail_url_validator(settings: dict[str, Any]) -> Callable[[str], None]:
+    """详情请求只信任 api.url 与显式 detail_url 的源站。"""
+    configured: list[Any] = []
+    for field in ("url", "detail_url"):
+        if settings.get(field):
+            configured.append(str(settings[field]))
+    return _trusted_url_validator(configured)
+
+
+def _trusted_url_validator(
+    configured: list[Any],
+    *,
+    require_public_for_trusted: bool = False,
+    require_public_for_urls: list[Any] | None = None,
+) -> Callable[[str], None]:
     """Build an SSRF guard anchored on the given configured URLs.
 
     配置里的 URL 是唯一可信目标，且必须 scheme + host + port 完全一致才允许
@@ -1500,7 +2002,16 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
     攻击者即使改下一页链接（或让接口 302 到内网），也不能借爬虫访问未配置
     主机的端口；同端口无法按路径区分，配置主机本身视为可信。连接层解析出
     的可信主机 IP 只在与该主机的配置端口组合时放行，不构成独立的 URL 白名单。
+    require_public_for_trusted=True 用于管理接口录入的站点：即使 origin 命中
+    可信集合，也要求当前解析 IP 为公网，避免校验后 DNS rebinding 到内网。
+    require_public_for_urls 用于管理台只改过 list_url、但同一站点还保留手工
+    list_urls 的情况：仅这些 URL 的 origin 强制公网解析，手工地址保持原有信任。
     """
+    strict_origins: set[tuple[str, str, int]] = set()
+    for raw in require_public_for_urls or ():
+        origin = _url_origin(str(raw))
+        if origin is not None:
+            strict_origins.add(origin)
     trusted_origins: set[tuple[str, str, int]] = set()
     trusted_ports: dict[str, set[int]] = {}
     for raw in configured:
@@ -1509,6 +2020,10 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
             continue
         _scheme, host, port = origin
         trusted_origins.add(origin)
+        if require_public_for_trusted or origin in strict_origins:
+            # 公网强制 origin 不能进入兼容端点表：DNS rebinding 到私网时
+            # 不能让「IP 字面量命中可信端点」的旧兼容路径放行。
+            continue
         trusted_ports.setdefault(host, set()).add(port)
 
     trusted_endpoints: set[tuple[str, int]] = set()
@@ -1567,10 +2082,14 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
         if not host:
             raise UnsafeUrlError("URL 缺少主机名")
         try:
-            port = parts.port or (443 if scheme == "https" else 80)
+            port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
         except ValueError as exc:
             raise UnsafeUrlError(f"URL 端口不合法: {exc}") from exc
-        if (scheme, host, port) in trusted_origins:
+        origin = (scheme, host, port)
+        if origin in trusted_origins:
+            if not require_public_for_trusted and origin not in strict_origins:
+                return
+            ensure_url_allowed(target, allow_private=False)
             return
         try:
             address = ipaddress.ip_address(host)
@@ -1581,7 +2100,10 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
                 address = address.ipv4_mapped
             # 连接层会把可信主机解析出的 IP 以字面量 URL 再校验一次；
             # 只有与该主机配置端口组合时放行，不构成独立的 URL 白名单。
-            if (str(address), port) in _resolve_trusted_endpoints():
+            if (
+                not require_public_for_trusted
+                and (str(address), port) in _resolve_trusted_endpoints()
+            ):
                 return
         if port not in (80, 443):
             raise UnsafeUrlError(f"非配置主机只允许 80/443 端口: {target}")
@@ -1591,6 +2113,44 @@ def _trusted_url_validator(configured: list[Any]) -> Callable[[str], None]:
             raise UnsafeUrlError(f"拒绝访问非配置主机的内网地址: {target}")
         ensure_url_allowed(target, allow_private=False)
 
+    def _validate_connection(host: str, ip: str, port: int, scheme: str) -> None:
+        """连接层按原始 hostname 判定可信 origin，防 DNS rebinding 到可信 IP。"""
+        host_key = host.lower().strip("[]")
+        origin = (scheme.lower(), host_key, port)
+        trusted = origin in trusted_origins
+        requires_public = trusted and (
+            require_public_for_trusted or origin in strict_origins
+        )
+        if trusted and not requires_public:
+            return
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError as exc:
+            raise UnsafeUrlError(f"连接地址不合法: {ip!r}") from exc
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if not trusted:
+            # 手工配置的可信主机允许直接用其解析出的 IP:port（兼容旧行为）。
+            try:
+                host_address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = (
+                    ipaddress.ip_address(host_key)
+                )
+            except ValueError:
+                host_address = None
+            if isinstance(host_address, ipaddress.IPv6Address) and host_address.ipv4_mapped is not None:
+                host_address = host_address.ipv4_mapped
+            if (
+                not require_public_for_trusted
+                and host_address is not None
+                and (str(host_address), port) in _resolve_trusted_endpoints()
+            ):
+                return
+            if port not in (80, 443):
+                raise UnsafeUrlError(f"非配置主机只允许 80/443 端口: {host}")
+        if not address.is_global:
+            raise UnsafeUrlError(f"拒绝访问非配置主机的内网地址: {host}")
+
+    _validator.validate_connection = _validate_connection  # type: ignore[attr-defined]
     return _validator
 
 
@@ -1822,6 +2382,16 @@ def _onclick_target(value: str) -> str:
 
 def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[str, Any]) -> str:
     doc = lxml.html.fromstring(html)
+
+    def _first_resolved(targets: list[str]) -> str:
+        for target in targets:
+            if not target:
+                continue
+            joined = _safe_join_url(page_url, target)
+            if joined:
+                return joined
+        return ""
+
     next_xpath = str(settings["next_url_xpath"] or "")
     if next_xpath:
         try:
@@ -1834,28 +2404,26 @@ def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[s
         for value in values:
             if isinstance(value, str):
                 text = value.strip()
-                onclick_target = _onclick_target(text)
-                if onclick_target:
-                    return urljoin(page_url, onclick_target)
                 href = _usable_href(text)
+                targets = [_onclick_target(text)]
                 if href and any(token in href for token in ("/", "?", ".html")):
-                    return urljoin(page_url, href)
+                    targets.append(href)
+                resolved = _first_resolved(targets)
+                if resolved:
+                    return resolved
                 continue
             if not isinstance(getattr(value, "tag", None), str):
                 continue
-            href = _usable_href(value.get("href"))
-            if href:
-                return urljoin(page_url, href)
-            onclick_target = _onclick_target(str(value.get("onclick") or ""))
-            if onclick_target:
-                return urljoin(page_url, onclick_target)
             text = clean_text(value.text_content())
-            onclick_target = _onclick_target(text)
-            if onclick_target:
-                return urljoin(page_url, onclick_target)
-            href = _usable_href(text)
-            if href and any(token in href for token in ("/", "?", ".html")):
-                return urljoin(page_url, href)
+            text_href = _usable_href(text)
+            targets = [_usable_href(value.get("href"))]
+            targets.append(_onclick_target(str(value.get("onclick") or "")))
+            targets.append(_onclick_target(text))
+            if text_href and any(token in text_href for token in ("/", "?", ".html")):
+                targets.append(text_href)
+            resolved = _first_resolved(targets)
+            if resolved:
+                return resolved
 
     for anchor in doc.xpath("//a"):
         rel = str(anchor.get("rel") or "").lower()
@@ -1865,20 +2433,33 @@ def _find_next_page_url(html: str, page_url: str, source: dict, settings: dict[s
             token in lower_text for token in ("下一页", "下页", "后一页", "next")
         ):
             continue
-        href = _usable_href(anchor.get("href"))
-        if href:
-            return urljoin(page_url, href)
-        onclick_target = _onclick_target(str(anchor.get("onclick") or ""))
-        if onclick_target:
-            return urljoin(page_url, onclick_target)
+        resolved = _first_resolved(
+            [
+                _usable_href(anchor.get("href")),
+                _onclick_target(str(anchor.get("onclick") or "")),
+            ]
+        )
+        if resolved:
+            return resolved
     return ""
+
+
+def _api_page_value(settings: dict[str, Any], page: int) -> int:
+    """把页码转成接口参数值。
+
+    默认 page 直接传页码；page_param_mode=offset 时传 page * page_size，
+    适配创客中国这类用 start_index 偏移量而不是页码的接口。
+    """
+    if settings.get("page_param_mode") == "offset":
+        return page * settings["page_size"]
+    return page
 
 
 def _api_page_url(settings: dict[str, Any], page: int) -> str:
     """接口地址：支持 url 里的 {page} 占位符，其余翻页参数走 payload。"""
     url = settings["url"]
     if "{page}" in url:
-        return url.replace("{page}", str(page))
+        return url.replace("{page}", str(_api_page_value(settings, page)))
     return url
 
 
@@ -1886,10 +2467,83 @@ def _api_request_payload(settings: dict[str, Any], page: int) -> dict[str, Any]:
     """把页码/页大小合并进 payload，覆盖配置里写死的同名键。"""
     payload = dict(settings["payload"])
     if settings["page_param"]:
-        payload[settings["page_param"]] = page
+        payload[settings["page_param"]] = _api_page_value(settings, page)
     if settings["page_size_param"]:
         payload[settings["page_size_param"]] = settings["page_size"]
     return payload
+
+
+def _api_fill_detail(
+    entry: dict[str, Any],
+    item: Any,
+    settings: dict[str, Any],
+    url_validator: Any,
+    delay: float = 0.0,
+) -> None:
+    """列表接口不带正文时，按 detail_url 再取一次详情 JSON 填充正文。"""
+    if not settings["detail_url"] or entry.get("content"):
+        return
+    if delay > 0:
+        time.sleep(delay)
+    item_id = _api_string(_dig(item, settings["id_field"]))
+    if not item_id and "{id}" in settings["detail_url"]:
+        LOG.warning(
+            "站点接口条目缺少 id 字段 %r，无法请求详情，跳过正文：%r",
+            settings["id_field"],
+            entry.get("title"),
+        )
+        return
+    url = settings["detail_url"].replace("{id}", quote(item_id, safe=""))
+    from url_extract import _is_sensitive_redirect_header, fetch_json
+
+    request_headers = dict(settings.get("headers") or {})
+    api_origin = _url_origin(str(settings.get("url") or ""))
+    detail_origin = _url_origin(url)
+    if api_origin is None or detail_origin is None or api_origin != detail_origin:
+        filtered_headers = {
+            name: value
+            for name, value in request_headers.items()
+            if not _is_sensitive_redirect_header(name)
+        }
+        if len(filtered_headers) != len(request_headers):
+            LOG.warning(
+                "站点接口详情与列表接口不同源，已移除敏感请求头：%s", url
+            )
+        request_headers = filtered_headers
+
+    payload = settings["detail_payload"] if settings["detail_method"] == "POST" else None
+    try:
+        detail = fetch_json(
+            url,
+            method=settings["detail_method"],
+            payload=payload,
+            headers=request_headers,
+            url_validator=url_validator,
+            legacy_renegotiation=settings["legacy_ssl"],
+            form_payload=settings["payload_format"] == "form",
+        )
+    except Exception as exc:  # noqa: BLE001 - 单篇详情失败不应丢整页列表
+        LOG.warning("接口详情获取失败，保留列表字段：%s（%s）", url, exc)
+        return
+    if isinstance(detail, list):
+        detail = detail[0] if detail else {}
+    if not isinstance(detail, dict):
+        return
+    raw_body = _dig(detail, settings["detail_content_field"])
+    if not raw_body:
+        return
+    text, images = (
+        _html_to_text(str(raw_body))
+        if settings["detail_content_is_html"]
+        else (str(raw_body), [])
+    )
+    if not text:
+        return
+    entry["content"] = clean_text(text)
+    entry["raw_content"] = text
+    entry["images"] = images
+    if settings["detail_content_is_html"]:
+        entry["body_html"] = sanitize_body_html(str(raw_body), str(entry["url"]))
 
 
 def _api_item_to_entry(
@@ -1905,7 +2559,7 @@ def _api_item_to_entry(
     title = clean_title(_dig(item, settings["title_field"]))
     raw_url = str(_dig(item, settings["url_field"]) or "").strip()
     if not raw_url and settings["url_template"]:
-        item_id = str(_dig(item, settings["id_field"]) or "").strip()
+        item_id = _api_string(_dig(item, settings["id_field"]))
         # id 为空时 url_template 会退化成 "https://host/detail/" 这种非空串，
         # 绕过下面的空链接检查，导致整页条目共用一个 URL、去重后只剩第一条。
         if not item_id and "{id}" in settings["url_template"]:
@@ -1916,7 +2570,7 @@ def _api_item_to_entry(
                 title,
             )
             return None
-        raw_url = settings["url_template"].replace("{id}", item_id)
+        raw_url = settings["url_template"].replace("{id}", quote(item_id, safe=""))
     if not title and not raw_url:
         return None
     if not raw_url:
@@ -1946,6 +2600,14 @@ def _api_item_to_entry(
             raw_url,
         )
         return None
+    if not _is_http_url(url):
+        LOG.warning(
+            "站点 %r 的接口条目链接不是 http(s)，已跳过：%r（%r）",
+            source.get("name"),
+            title,
+            raw_url,
+        )
+        return None
     date_text = clean_text(_dig(item, settings["date_field"]))
     parsed = parse_datetime(date_text, settings["date_format"], tz_name)
     if parsed is None:
@@ -1960,7 +2622,7 @@ def _api_item_to_entry(
         "deadline_text": "",
         "deadline": None,
         "project_status": "",
-        "api_id": str(_dig(item, settings["id_field"]) or ""),
+        "api_id": _api_string(_dig(item, settings["id_field"])),
     }
     raw_body = _dig(item, settings["content_field"])
     if raw_body:
@@ -1983,6 +2645,238 @@ def _api_item_to_entry(
     return entry
 
 
+def _datastore_records(html: str, settings: dict[str, Any]) -> list[str]:
+    """从首页或 dataproxy XML 中提取 CDATA 里的 record 片段。"""
+    try:
+        records = re.findall(settings["record_regex"], html, re.S)
+    except re.error as exc:
+        LOG.warning("datastore.record_regex 非法：%s", exc)
+        return []
+    return [str(item).strip() for item in records if str(item).strip()]
+
+
+def _datastore_items(
+    records: list[str],
+    source: dict,
+    settings: dict[str, Any],
+    page_url: str,
+) -> list[dict]:
+    if not records:
+        return []
+    fragment = "<html><body><ul>" + "\n".join(records) + "</ul></body></html>"
+    virtual_source = dict(source)
+    virtual_source["item_xpath"] = settings["item_xpath"]
+    return parse_list_items(
+        fragment,
+        virtual_source,
+        settings["base_url"] or str(source.get("list_url") or page_url),
+    )
+
+
+def _datastore_page_url(settings: dict[str, Any], start: int, end: int) -> str:
+    query = dict(settings["params"])
+    query[settings["start_record_param"]] = str(start)
+    query[settings["end_record_param"]] = str(end)
+    query[settings["per_page_param"]] = str(settings["page_size"])
+    base = settings["url"]
+    separator = "&" if "?" in base else "?"
+    return base + separator + urlencode(query)
+
+
+def _collect_datastore_entries(
+    source: dict,
+    settings: dict[str, Any],
+    *,
+    cutoff: dt.datetime | None = None,
+    known_urls: set[str] | None = None,
+) -> dict[str, Any]:
+    """按首页 CDATA + dataproxy POST 翻页采集，返回与 HTML 采集同构的结果。
+
+    首页由 list_url 提供，record 以 CDATA 嵌在 script 中；后续页 POST
+    到 datastore.url（大汉版通 dataproxy.jsp），每页返回 XML recordset。
+    停止条件与 HTML/API 分页一致：max_pages、空页、整页早于 cutoff、
+    连续若干页全是已入库链接，或达到 totalrecord。
+    """
+    from url_extract import fetch_text
+
+    page_size = int(settings["page_size"])
+    page_urls: list[str] = []
+    all_items: list[dict] = []
+    seen_urls: set[str] = set()
+    pages = 0
+    known_streak = 0
+    stop_reason = "done"
+    total = settings["total"] or None
+    delay = float(source.get("delay", 0) or 0)
+    is_project = source.get("listing_type") == "project_application"
+    list_url = str(source.get("list_url") or "").strip()
+    if not list_url:
+        return {
+            "items": [],
+            "pages": 0,
+            "page_urls": [],
+            "stop_reason": "fetch_failed",
+        }
+    render = bool(source.get("render"))
+    page_validator = _pagination_url_validator(source)
+
+    html = fetch_list_html(list_url, render, url_validator=page_validator)
+    if not html:
+        return {
+            "items": [],
+            "pages": 0,
+            "page_urls": [],
+            "stop_reason": "fetch_failed",
+        }
+    pages = 1
+    page_urls.append(list_url)
+    first_records = _datastore_records(html, settings)
+    if total is None:
+        try:
+            match = re.search(settings["total_regex"], html, re.S)
+            total = int(match.group(1)) if match else None
+        except (re.error, TypeError, ValueError):
+            total = None
+    first_items = _datastore_items(first_records, source, settings, list_url)
+    if not first_items:
+        return {
+            "items": [],
+            "pages": pages,
+            "page_urls": page_urls,
+            "stop_reason": "empty",
+        }
+    all_items.extend(first_items)
+    seen_urls.update(item["url"] for item in first_items)
+
+    configured_max_pages = int(settings["max_pages"])
+    consumed = len(first_records)
+
+    def _effective_max_pages() -> int:
+        if configured_max_pages > 0:
+            return max(1, min(configured_max_pages, 500))
+        # 总数未知时最多 50 页；已知总数时由 consumed >= total 终止，
+        # 仍受 500 页硬上限约束（短页场景不会因 ceil(total/page_size)
+        # 低估页数而提前停止）。
+        return 500 if total is not None else 50
+
+    def _has_older_page(items: list[dict]) -> bool:
+        parsed_dates = [item["parsed"] for item in items if item.get("parsed")]
+        return (
+            not is_project
+            and cutoff is not None
+            and settings["stop_when_older_than_cutoff"]
+            and len(parsed_dates) == len(items)
+            and max(parsed_dates) < cutoff
+        )
+
+    # 首页也要参与「连续 N 页全部已入库」判断：此前只在第 2 页起的循环里
+    # 累计 known_streak，stop_after_known_pages=1 时首页全已知仍然会继续翻页。
+    if known_urls is not None and settings["stop_after_known_pages"] > 0:
+        known_streak = (
+            1
+            if all(item["url"] in known_urls for item in first_items)
+            else 0
+        )
+    if total is not None:
+        first_page_complete = consumed >= total
+    else:
+        first_page_complete = consumed < page_size
+    if (
+        settings["stop_after_known_pages"] > 0
+        and known_streak >= settings["stop_after_known_pages"]
+    ):
+        stop_reason = "known_pages"
+    elif _has_older_page(first_items):
+        stop_reason = "cutoff"
+    elif first_page_complete:
+        stop_reason = "done"
+    else:
+        page = 2
+        while page <= _effective_max_pages():
+            if total is not None and consumed >= total:
+                stop_reason = "done"
+                break
+            if delay > 0:
+                time.sleep(delay)
+            # 按首页实际消费的原始记录数推进 startrecord：短首页（如返回 20 条
+            # 而 page_size=25）下一页从第 21 条开始，不会跳过 21–25。
+            start = consumed + 1
+            end = consumed + page_size
+            page_url = _datastore_page_url(settings, start, end)
+            try:
+                xml = fetch_text(
+                    page_url,
+                    method=settings["method"],
+                    payload=settings["payload"] or None,
+                    form_payload=bool(settings["payload"]),
+                    headers=settings["headers"],
+                    url_validator=page_validator,
+                    legacy_renegotiation=settings["legacy_ssl"],
+                )
+            except Exception as exc:
+                LOG.warning("datastore 翻页失败（第 %d 页）：%s", page, exc)
+                stop_reason = "fetch_failed"
+                break
+            pages = page
+            page_urls.append(page_url)
+            if total is None:
+                try:
+                    match = re.search(settings["total_regex"], xml, re.S)
+                    total = int(match.group(1)) if match else None
+                except (re.error, TypeError, ValueError):
+                    total = None
+            records = _datastore_records(xml, settings)
+            page_items = _datastore_items(records, source, settings, page_url)
+            if not page_items:
+                stop_reason = "empty"
+                break
+            consumed += len(records)
+            fresh_items = []
+            for item in page_items:
+                if item["url"] in seen_urls:
+                    continue
+                seen_urls.add(item["url"])
+                fresh_items.append(item)
+            if not fresh_items:
+                stop_reason = "empty"
+                break
+            all_items.extend(fresh_items)
+            if _has_older_page(page_items):
+                stop_reason = "cutoff"
+                break
+            if known_urls is not None and settings["stop_after_known_pages"] > 0:
+                page_known = all(item["url"] in known_urls for item in page_items)
+                known_streak = known_streak + 1 if page_known else 0
+                if known_streak >= settings["stop_after_known_pages"]:
+                    stop_reason = "known_pages"
+                    break
+            if total is not None:
+                if consumed >= total:
+                    stop_reason = "done"
+                    break
+            elif len(records) < page_size:
+                stop_reason = "done"
+                break
+            page += 1
+        else:
+            stop_reason = "max_pages"
+
+    LOG.info(
+        "[%s] datastore 采集 %d 页（停止原因：%s），解析 %d 条%s",
+        source.get("name"),
+        pages,
+        stop_reason,
+        len(all_items),
+        f"，记录总数 {total}" if total is not None else "",
+    )
+    return {
+        "items": all_items,
+        "pages": pages,
+        "page_urls": page_urls,
+        "stop_reason": stop_reason,
+    }
+
+
 def _collect_api_entries(
     source: dict,
     settings: dict[str, Any],
@@ -1999,6 +2893,7 @@ def _collect_api_entries(
     from url_extract import fetch_json
 
     api_validator = _api_url_validator(settings)
+    detail_validator = _api_detail_url_validator(settings)
     tz_name = source.get("timezone") or "Asia/Shanghai"
     is_project = source.get("listing_type") == "project_application"
     delay = float(source.get("delay", 0) or 0)
@@ -2032,19 +2927,38 @@ def _collect_api_entries(
                 # 为可信目标：重定向到未配置主机一律按公网策略校验，避免
                 # 可信接口被篡改后把爬虫导向内网。
                 url_validator=api_validator,
+                legacy_renegotiation=settings["legacy_ssl"],
+                form_payload=settings["payload_format"] == "form",
             )
         except Exception as exc:
             LOG.warning("接口翻页失败（第 %d 页）：%s", page, exc)
             stop_reason = "fetch_failed"
             break
-        raw_items = _dig(data, settings["items_path"])
-        if not isinstance(raw_items, list):
-            LOG.warning(
-                "接口返回里 items_path=%r 不是数组，停止翻页",
-                settings["items_path"],
-            )
-            stop_reason = "empty"
-            break
+        if settings["html_path"]:
+            html_fragment = _dig(data, settings["html_path"])
+            if not isinstance(html_fragment, str) or not html_fragment.strip():
+                LOG.warning(
+                    "接口返回里 html_path=%r 不是非空 HTML 字符串，停止翻页",
+                    settings["html_path"],
+                )
+                stop_reason = "empty"
+                break
+            page_raw_count = _count_list_nodes(html_fragment, source)
+            raw_items = parse_list_items(html_fragment, source, settings["base_url"])
+        else:
+            raw_items = data if settings.get("root_array") else _dig(data, settings["items_path"])
+            if isinstance(raw_items, list) and settings["item_path"]:
+                # 有些接口把真实字段包在 results[].source 里：先按 item_path
+                # 逐条解包，再交给 _api_item_to_entry，避免把包装层当条目。
+                raw_items = [_dig(item, settings["item_path"]) for item in raw_items]
+            if not isinstance(raw_items, list):
+                LOG.warning(
+                    "接口返回里 items_path=%r 不是数组，停止翻页",
+                    settings["items_path"],
+                )
+                stop_reason = "empty"
+                break
+            page_raw_count = len(raw_items)
         if total is None and settings["total_path"]:
             raw_total = _dig(data, settings["total_path"])
             try:
@@ -2064,13 +2978,17 @@ def _collect_api_entries(
         page_items: list[dict] = []
         fresh_items: list[dict] = []
         for item in raw_items:
-            entry = _api_item_to_entry(item, settings, source, tz_name)
+            entry = item if settings["html_path"] else _api_item_to_entry(
+                item, settings, source, tz_name
+            )
             if entry is None:
                 continue
             page_items.append(entry)
             if entry["url"] in seen_urls:
                 continue
             seen_urls.add(entry["url"])
+            if settings["detail_url"] and not entry.get("content"):
+                _api_fill_detail(entry, item, settings, detail_validator, delay=delay)
             fresh_items.append(entry)
         if not page_items or not fresh_items:
             stop_reason = "empty"
@@ -2097,11 +3015,14 @@ def _collect_api_entries(
                 stop_reason = "known_pages"
                 break
 
-        if total is not None and page * settings["page_size"] >= total:
+        # pages 是本轮已抓页数；start_page=0 或 offset 模式下 page 是绝对页码，
+        # 用 page*page_size 会把 offset 之前的页也算进去，导致少抓一页。
+        if total is not None and pages * settings["page_size"] >= total:
             stop_reason = "done"
             break
-        if len(raw_items) < settings["page_size"]:
-            # 不足一页即最后一页，省掉一次必然为空的请求。
+        if page_raw_count < settings["page_size"]:
+            # 不足一页即最后一页，省掉一次必然为空的请求；HTML 片段按过滤前
+            # 的匹配节点数判断，避免个别无效条目把整页误判为末页。
             stop_reason = "done"
             break
     else:
@@ -2142,6 +3063,11 @@ def collect_list_entries_detailed(
     接口型源（source["api"] 已由 load_config 归一）完全不走 HTML 分页，
     条目与正文都来自后端 JSON 接口。
     """
+    datastore_settings = _datastore_settings(source)
+    if datastore_settings is not None:
+        return _collect_datastore_entries(
+            source, datastore_settings, cutoff=cutoff, known_urls=known_urls
+        )
     api_settings = _api_settings(source)
     if api_settings is not None:
         return _collect_api_entries(
@@ -2266,7 +3192,9 @@ def collect_list_entries(
     )["items"]
 
 
-def fetch_article_html(url: str) -> tuple[str, bool] | None:
+def fetch_article_html(
+    url: str, *, url_validator: Callable[[str], None] | None = None
+) -> tuple[str, bool] | None:
     """Fetch an article, returning (html, already_rendered).
 
     already_rendered tells extract_article whether the HTML came from the
@@ -2274,7 +3202,10 @@ def fetch_article_html(url: str) -> tuple[str, bool] | None:
     GNE still considers the content short or empty.
     """
     try:
-        return fetch_html(url), False
+        return (
+            fetch_html(url, url_validator=url_validator, pin_connection=False),
+            False,
+        )
     except urllib.error.HTTPError as exc:
         # 404/410/500 之类渲染后仍然是同样的错误，回退只会白等一次浏览器
         # 启动（实测单条 1.84s）；只有“被拒绝”的错误才值得换浏览器再试。
@@ -2282,11 +3213,14 @@ def fetch_article_html(url: str) -> tuple[str, bool] | None:
             LOG.warning("直接抓取文章失败 %s (HTTP %s)，不回退浏览器。", url, exc.code)
             return None
         LOG.warning("直接抓取文章被拒绝 %s (HTTP %s)，尝试浏览器。", url, exc.code)
-        rendered = fetch_html_with_browser(url)
+        rendered = fetch_html_with_browser(url, url_validator=url_validator)
         return (rendered, True) if rendered else None
+    except UnsafeUrlError:
+        LOG.warning("文章地址被安全校验拒绝：%s", url)
+        return None
     except Exception as exc:
         LOG.warning("直接抓取文章失败 %s (%s)，尝试浏览器。", url, exc)
-        rendered = fetch_html_with_browser(url)
+        rendered = fetch_html_with_browser(url, url_validator=url_validator)
         return (rendered, True) if rendered else None
 
 
@@ -2298,6 +3232,8 @@ def extract_article(
     title_xpath: str = "",
     publish_time_xpath: str = "",
     body_xpath: str = "",
+    body_mode: str = "",
+    url_validator: Callable[[str], None] | None = None,
 ) -> dict | None:
     """用已抓取的 HTML 抽取一篇文章（与 url_extract.extract_article 共用实现）。
 
@@ -2312,10 +3248,12 @@ def extract_article(
         url,
         extractor,
         allow_browser=True,
+        url_validator=url_validator,
         already_rendered=already_rendered,
         title_xpath=title_xpath,
         publish_time_xpath=publish_time_xpath,
         body_xpath=body_xpath,
+        body_mode=body_mode,
     )
 
 
@@ -2342,9 +3280,11 @@ def save_article(
     images: list[str] | None = None,
     status: str,
     error: str = "",
+    content_hash: str = "",
     archive_payload: str | bytes | None = None,
     archive_kind: str = "",
     archive_content_type: str = "text/html; charset=utf-8",
+    commit: bool = True,
 ) -> str:
     """Insert or update one article with partial-update semantics.
 
@@ -2365,6 +3305,8 @@ def save_article(
         json.dumps(images, ensure_ascii=False) if images is not None else None
     )
     stamp = now_iso()
+    if not content_hash and content:
+        content_hash = content_hash_for(title or list_title, content)
     conn.execute(
         """
         INSERT INTO articles (
@@ -2372,9 +3314,9 @@ def save_article(
             publish_time_utc, publish_time_source, publish_time_raw,
             list_publish_time, title_source, deadline, deadline_raw,
             project_status, timezone, author, content,
-            content_length, raw_content, body_html, images, status, error,
+            content_length, content_hash, raw_content, body_html, images, status, error,
             first_seen_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source, url) DO UPDATE SET
             article_id = excluded.article_id,
             list_title = COALESCE(NULLIF(excluded.list_title, ''), articles.list_title),
@@ -2413,6 +3355,10 @@ def save_article(
             content = COALESCE(NULLIF(excluded.content, ''), articles.content),
             content_length = CASE WHEN excluded.content <> ''
                 THEN length(excluded.content) ELSE articles.content_length END,
+            -- 指纹必须与 content 同步：本次写了新正文就用新指纹；本次没写正文
+            -- （只更新状态）时保留旧指纹，避免状态更新把旧正文的指纹抹掉。
+            content_hash = CASE WHEN excluded.content <> ''
+                THEN excluded.content_hash ELSE articles.content_hash END,
             raw_content = COALESCE(NULLIF(excluded.raw_content, ''), articles.raw_content),
             body_html = COALESCE(NULLIF(excluded.body_html, ''), articles.body_html),
             images = CASE WHEN excluded.images IS NULL
@@ -2440,6 +3386,7 @@ def save_article(
             author,
             content,
             len(content),
+            content_hash,
             raw_content,
             body_html,
             images_json,
@@ -2449,12 +3396,14 @@ def save_article(
             stamp,
         ),
     )
-    conn.commit()
-    # 原文归档是旁路能力：写盘/索引失败只记日志，不能把已成功入库的文章
-    # 改写成抓取失败。相同内容按 sha256 去重，重复抓取不会重复占盘。
-    if archive_payload is not None and archive_kind:
-        try:
-            article_archive.archive_article(
+    if commit:
+        conn.commit()
+        # 原文归档是旁路能力：写盘/索引失败只记日志，不能把已成功入库的文章
+        # 改写成抓取失败。相同内容按 sha256 去重，重复抓取不会重复占盘。
+        # commit=False 时由调用方在提交后调用 archive_saved_article，
+        # 避免归档索引写入尚未提交、随后又回滚的事务。
+        if archive_payload is not None and archive_kind:
+            archive_saved_article(
                 conn,
                 article_id=article_id,
                 source=source,
@@ -2463,9 +3412,32 @@ def save_article(
                 kind=archive_kind,
                 content_type=archive_content_type,
             )
-        except Exception:
-            LOG.exception("归档原文失败（不影响文章入库）: %s", url)
     return article_id
+
+
+def archive_saved_article(
+    conn: sqlite3.Connection,
+    *,
+    article_id: str,
+    source: str,
+    url: str,
+    payload: str | bytes,
+    kind: str,
+    content_type: str = "text/html; charset=utf-8",
+) -> None:
+    """Best-effort archive a committed article; never raise to callers."""
+    try:
+        article_archive.archive_article(
+            conn,
+            article_id=article_id,
+            source=source,
+            url=url,
+            payload=payload,
+            kind=kind,
+            content_type=content_type,
+        )
+    except Exception:
+        LOG.exception("归档原文失败（不影响文章入库）: %s", url)
 
 
 def should_skip_stored(
@@ -2489,7 +3461,7 @@ def should_skip_stored(
     也就是重抓一次：宁可多抓一次，也不要让一批条目永远停留在无法判定的状态。
     """
     row = conn.execute(
-        "SELECT status, publish_time, timezone, deadline FROM articles "
+        "SELECT status, publish_time, timezone, deadline, content_hash FROM articles "
         "WHERE source = ? AND url = ?",
         (source, url),
     ).fetchone()
@@ -2497,6 +3469,15 @@ def should_skip_stored(
         return False
     if row[0] == "ok":
         return True
+    if row[0] == "duplicate":
+        # 重复行只在同站点仍有同指纹的规范 ok 行时才跳过；规范行被删或
+        # --force 重抓后正文变了，就重新抓取，让该 URL 有机会升级为 ok。
+        canonical = conn.execute(
+            "SELECT 1 FROM articles WHERE source = ? AND content_hash = ? "
+            "AND status = 'ok' AND url <> ? LIMIT 1",
+            (source, row[4] or "", url),
+        ).fetchone()
+        return canonical is not None
     if row[0] != "old":
         return False
     # 行内时区可能是历史版本写入的非法名：get_timezone() 会静默回落到运行环境
@@ -2809,6 +3790,7 @@ def _process_project_entry(
     # 按运行环境本地时区生成墙钟、换算时又用别的时区。
     tz_name = source.get("timezone") or "Asia/Shanghai"
     content_required = bool(source.get("content_required", False))
+    article_validator = _article_url_validator(source)
 
     # 只认 deadline 列。绝不回退到 parsed（列表发布时间）：项目站点若误配
     # date_xpath 而漏配 deadline_xpath，回退会把发布时间写成截止时间，
@@ -2860,6 +3842,11 @@ def _process_project_entry(
     archived_html = ""
 
     def _save(status: str, **kwargs: Any) -> str:
+        # --force 只跳过“已入库”的争用，不改变窗口分类：过期项目行重抓后
+        # 仍必须落 old，不能因为 force 就写成 ok / no_content / error。
+        if status in ("ok", "no_content", "error") and deadline_dt is not None and deadline_dt < cutoff:
+            status = "old"
+            kwargs.pop("error", None)
         # 项目申报的列表标题就是公告标题；详情页常是登录墙，GNE 抽到的
         # <title> 往往是站点名，因此统一以列表标题作为展示标题。
         kwargs.setdefault("title", entry.get("title", ""))
@@ -2871,45 +3858,75 @@ def _process_project_entry(
         kwargs.setdefault("publish_time_raw", publish_raw)
         kwargs.setdefault("list_publish_time", publish_text)
         # 只要本次确实抓到了页面就归档：no_content（抽不出正文）恰恰是最需要
-        # 回看原始页面的场景。old 在抓取前就返回，此时 archived_html 仍为空。
+        # 回看原始页面的场景。非 force 的 old 在抓取前返回（archived_html 为空），
+        # force 重抓后仍为 old 的行则归档本次拿到的 HTML。
         if archived_html:
             kwargs.setdefault("archive_payload", archived_html)
             kwargs.setdefault("archive_kind", article_archive.KIND_RAW_HTML)
-        save_article(
-            conn,
-            source_name,
-            url,
-            list_title=entry.get("title", ""),
-            deadline=deadline_text,
-            deadline_raw=deadline_raw,
-            project_status=project_status,
-            # 只有本次确实写入列表发布日期时才更新行内 timezone：正文重试
-            # （content_required 从 false 改成 true、或列表状态从 old 恢复 ok）
-            # 会保留旧的 publish_time/publish_time_utc，此时把站点当前时区写
-            # 进去会让下一轮刷新按错误的时区重算旧墙钟（差 8 小时且随后固化）。
-            # 传空串由 UPSERT 的 COALESCE 保留行内旧值；首插入且无发布日期时
-            # 时区落空串，读取侧统一按「未知」处理（与历史行的 NULL 等价）。
-            timezone=tz_name if publish_text else "",
-            status=status,
-            **kwargs,
-        )
-        if not publish_text and not source.get("date_xpath"):
-            # 站点没配 date_xpath（含同一 URL 从新闻模式切到项目模式）时，历史
-            # publish_time 会让 /v1/articles?published_from=... 误命中项目行，
-            # 这里清空。配了 date_xpath 的站点不清：本次列表日期解析失败要沿用
-            # 旧值（与 _refresh_project_listing 的保留分支一致），否则正文重试
-            # 期间会把刚保留的日期抹掉。分两次提交是有意的：save_article 写业务
-            # 字段，这里清理历史发布字段；两次之间崩溃时下一次
-            # _refresh_project_listing 会自愈。
-            # publish_time_utc 写 NULL 而不是空串，与 save_article 一致：
-            # 查询侧对 NULL 回退旧的墙钟比较，空串会让这类行漏掉。
-            conn.execute(
-                "UPDATE articles SET publish_time = '', publish_time_utc = NULL, "
-                "publish_time_source = '', publish_time_raw = '', list_publish_time = '' "
-                "WHERE source = ? AND url = ?",
-                (source_name, url),
+        archive_to_write: dict[str, Any] | None = None
+        with write_transaction(conn):
+            content = str(kwargs.get("content") or "")
+            if status == "ok" and content:
+                # 项目申报带正文入库时与新闻/API 抽取共用同一套规范行裁决：
+                # 否则 API 抽取先写入的 ok 行会被项目分支无视，同一正文留下
+                # 两个 ok 行与两份归档。
+                content_hash, canonical_url = find_duplicate_target(
+                    conn,
+                    source_name,
+                    url,
+                    str(kwargs.get("title") or entry.get("title") or ""),
+                    content,
+                )
+                if canonical_url:
+                    status = "duplicate"
+                    kwargs["error"] = f"内容与 {canonical_url} 重复"
+                    kwargs.pop("archive_payload", None)
+                    kwargs.pop("archive_kind", None)
+                else:
+                    kwargs["content_hash"] = content_hash
+            article_id = save_article(
+                conn,
+                source_name,
+                url,
+                list_title=entry.get("title", ""),
+                deadline=deadline_text,
+                deadline_raw=deadline_raw,
+                project_status=project_status,
+                # 只有本次确实写入列表发布日期时才更新行内 timezone：正文重试
+                # （content_required 从 false 改成 true、或列表状态从 old 恢复 ok）
+                # 会保留旧的 publish_time/publish_time_utc，此时把站点当前时区写
+                # 进去会让下一轮刷新按错误的时区重算旧墙钟（差 8 小时且随后固化）。
+                # 传空串由 UPSERT 的 COALESCE 保留行内旧值；首插入且无发布日期时
+                # 时区落空串，读取侧统一按「未知」处理（与历史行的 NULL 等价）。
+                timezone=tz_name if publish_text else "",
+                status=status,
+                commit=False,
+                **kwargs,
             )
-            conn.commit()
+            if not publish_text and not source.get("date_xpath"):
+                # 站点没配 date_xpath（含同一 URL 从新闻模式切到项目模式）时，历史
+                # publish_time 会让 /v1/articles?published_from=... 误命中项目行，
+                # 这里清空。配了 date_xpath 的站点不清：本次列表日期解析失败要沿用
+                # 旧值（与 _refresh_project_listing 的保留分支一致），否则正文重试
+                # 期间会把刚保留的日期抹掉。
+                # publish_time_utc 写 NULL 而不是空串，与 save_article 一致：
+                # 查询侧对 NULL 回退旧的墙钟比较，空串会让这类行漏掉。
+                conn.execute(
+                    "UPDATE articles SET publish_time = '', publish_time_utc = NULL, "
+                    "publish_time_source = '', publish_time_raw = '', list_publish_time = '' "
+                    "WHERE source = ? AND url = ?",
+                    (source_name, url),
+                )
+            if kwargs.get("archive_payload") is not None and kwargs.get("archive_kind"):
+                archive_to_write = {
+                    "article_id": article_id,
+                    "source": source_name,
+                    "url": url,
+                    "payload": kwargs["archive_payload"],
+                    "kind": kwargs["archive_kind"],
+                }
+        if archive_to_write is not None:
+            archive_saved_article(conn, **archive_to_write)
         return status
 
     # 截止时间早于窗口起点视为过期条目，与新闻的 old 语义一致（可用 --days 放宽）。
@@ -2918,7 +3935,7 @@ def _process_project_entry(
 
     if delay > 0:
         time.sleep(delay)
-    fetched = fetch_article_html(url)
+    fetched = fetch_article_html(url, url_validator=article_validator)
     if not fetched:
         if content_required:
             return _save("error", error="抓取 HTML 失败（直接抓取和浏览器回退均失败）")
@@ -2934,6 +3951,8 @@ def _process_project_entry(
         title_xpath=source.get("article_title_xpath") or "",
         publish_time_xpath=source.get("article_publish_time_xpath") or "",
         body_xpath=source.get("article_body_xpath") or "",
+        body_mode=source.get("article_body_mode") or "",
+        url_validator=article_validator,
     )
     if result is None:
         if content_required:
@@ -2974,6 +3993,7 @@ def process_entry(
     # 内部复用）没有这一层，这里兜底为仓库默认时区，避免 get_timezone('')
     # 按运行环境本地时区生成墙钟、换算时又用别的时区。
     tz_name = source.get("timezone") or "Asia/Shanghai"
+    article_validator = _article_url_validator(source)
 
     if not force and should_skip_stored(conn, source_name, url, cutoff, tz_name):
         return "skip"
@@ -2993,10 +4013,14 @@ def process_entry(
             source_name,
             url,
             list_title=entry.get("title", ""),
+            # 列表阶段就判 old 的条目同样要写 title：展示与检索都读 title 列，
+            # 只写 list_title 会让这类行在前端显示为空标题（实测 125/125 全空）。
+            title=clean_title(entry.get("title", "")),
             publish_time=list_publish_text,
             publish_time_source="list",
             publish_time_raw="",
             list_publish_time=list_publish_text,
+            title_source="list_title" if entry.get("title") else "",
             timezone=tz_name,
             status="old",
         )
@@ -3017,6 +4041,11 @@ def process_entry(
         archive_content_type = "application/json; charset=utf-8"
         result = {
             "content": inline_body,
+            # 接口条目在采集阶段已经把 HTML 清洗进 entry["body_html"]（如
+            # content_is_html/detail_content_is_html），这里必须原样带进保存
+            # 结果；否则 process_entry 后面只写 content，新行的 body_html 永远
+            # 是空串，前端富文本链路直接丢失。
+            "body_html": str(entry.get("body_html") or ""),
             "publish_time": "",
             "publish_time_source": "",
             # 标题来自接口字段而不是 GNE/XPath：单独标记，便于下游区分
@@ -3032,7 +4061,7 @@ def process_entry(
         # 实测 3 篇文章之间的间隔只有 0.13s（配置 0.5s 未生效）。
         if delay > 0:
             time.sleep(delay)
-        fetched = fetch_article_html(url)
+        fetched = fetch_article_html(url, url_validator=article_validator)
         if not fetched:
             save_article(
                 conn,
@@ -3055,6 +4084,8 @@ def process_entry(
             title_xpath=source.get("article_title_xpath") or "",
             publish_time_xpath=source.get("article_publish_time_xpath") or "",
             body_xpath=source.get("article_body_xpath") or "",
+            body_mode=source.get("article_body_mode") or "",
+            url_validator=article_validator,
         )
         if result is None:
             save_article(
@@ -3075,6 +4106,25 @@ def process_entry(
     # content 继续存归一化文本（搜索/摘要/既有下游语义不变），
     # raw_content 存原始换行版本，供正文展示与导出使用。
     raw_content = str(result.get("content") or "").strip()
+    if content_is_error_page(result.get("title"), raw_content):
+        # 接口型源的正文也可能直接是错误页文本（HTTP 200 + "404 Not Found"），
+        # 这种行不是文章正文，按无正文记录并重试，不能当成 ok 入库。
+        # 不写 title：错误页的 <title> 是 "404 Not Found" 之类的站点错误标题，
+        # 写进去会把此前成功抓到的正常标题覆盖掉；已有正文按部分更新语义保留
+        # （与 --force 重抓失败时一致，成功重抓会整体替换）。
+        save_article(
+            conn,
+            source_name,
+            url,
+            list_title=entry.get("title", ""),
+            list_publish_time=list_publish_text,
+            status="no_content",
+            error=ERROR_PAGE_MESSAGE,
+            archive_payload=archive_payload,
+            archive_kind=archive_kind,
+            archive_content_type=archive_content_type,
+        )
+        return "no_content"
     publish_raw = clean_text(result.get("publish_time"))
     # 详情日期不允许“未来年份自动减一年”：那会把 2026 年的正文时间
     # 改成 2025 年，从而错误命中 old。解析失败时交给列表日期兜底。
@@ -3174,6 +4224,7 @@ def process_entry(
             publish_time_raw=publish_raw_for_save,
             list_publish_time=list_publish_text,
             title_source=title_source,
+            author=clean_text(result.get("author")),
             content=clean_text(raw_content),
             raw_content=raw_content,
             body_html=str(result.get("body_html") or ""),
@@ -3186,29 +4237,88 @@ def process_entry(
         )
         return "unknown_date"
 
-    save_article(
-        conn,
-        source_name,
-        url,
-        list_title=entry.get("title", ""),
-        title=clean_title(result.get("title")),
-        publish_time=publish_text,
-        publish_time_source=publish_source,
-        publish_time_raw=publish_raw_for_save,
-        list_publish_time=list_publish_text,
-        title_source=title_source,
-        timezone=tz_name,
-        author=clean_text(result.get("author")),
-        content=clean_text(raw_content),
-        raw_content=raw_content,
-        body_html=str(result.get("body_html") or ""),
-        images=normalize_images_for_update(result.get("images"), url),
-        status="ok",
-        archive_payload=archive_payload,
-        archive_kind=archive_kind,
-        archive_content_type=archive_content_type,
-    )
-    return "ok"
+    cleaned_content = clean_text(raw_content)
+    clean_detail_title = clean_title(result.get("title"))
+    # 规范行查询与 UPSERT 必须处于同一个串行化写事务：否则两个连接（API
+    # 作业与 crawler，或两个 crawler 进程）可能同时查不到规范行、都写成 ok，
+    # 后续普通抓取又会跳过 ok 行，重复状态不会自动收敛。
+    archive_to_write: dict[str, Any] | None = None
+    with write_transaction(conn):
+        content_hash, canonical_url = find_duplicate_target(
+            conn,
+            source_name,
+            url,
+            clean_detail_title or clean_title(entry.get("title", "")),
+            cleaned_content,
+        )
+        if canonical_url:
+            # 同站点多个 URL 指向同一内容（列表接口重复返回）：只保留最早的
+            # 规范行，其余记为 duplicate 并从默认列表/分析中排除。正文照常保存，
+            # 规范行日后被删或内容变化时该行可重新抓取升级为 ok；不重复归档。
+            LOG.info(
+                "[%s] 内容重复，合并到 %s：%s",
+                source_name,
+                canonical_url,
+                url,
+            )
+            save_article(
+                conn,
+                source_name,
+                url,
+                list_title=entry.get("title", ""),
+                title=clean_detail_title,
+                publish_time=publish_text,
+                publish_time_source=publish_source,
+                publish_time_raw=publish_raw_for_save,
+                list_publish_time=list_publish_text,
+                title_source=title_source,
+                timezone=tz_name,
+                author=clean_text(result.get("author")),
+                content=cleaned_content,
+                content_hash=content_hash,
+                raw_content=raw_content,
+                body_html=str(result.get("body_html") or ""),
+                images=normalize_images_for_update(result.get("images"), url),
+                status="duplicate",
+                error=f"内容与 {canonical_url} 重复",
+                commit=False,
+            )
+            result_status = "duplicate"
+        else:
+            article_id = save_article(
+                conn,
+                source_name,
+                url,
+                list_title=entry.get("title", ""),
+                title=clean_detail_title,
+                publish_time=publish_text,
+                publish_time_source=publish_source,
+                publish_time_raw=publish_raw_for_save,
+                list_publish_time=list_publish_text,
+                title_source=title_source,
+                timezone=tz_name,
+                author=clean_text(result.get("author")),
+                content=cleaned_content,
+                content_hash=content_hash,
+                raw_content=raw_content,
+                body_html=str(result.get("body_html") or ""),
+                images=normalize_images_for_update(result.get("images"), url),
+                status="ok",
+                commit=False,
+            )
+            if archive_payload is not None and archive_kind:
+                archive_to_write = {
+                    "article_id": article_id,
+                    "source": source_name,
+                    "url": url,
+                    "payload": archive_payload,
+                    "kind": archive_kind,
+                    "content_type": archive_content_type,
+                }
+            result_status = "ok"
+    if archive_to_write is not None:
+        archive_saved_article(conn, **archive_to_write)
+    return result_status
 
 
 def run_source(
@@ -3226,6 +4336,7 @@ def run_source(
         "ok": 0,
         "old": 0,
         "skip": 0,
+        "duplicate": 0,
         "no_content": 0,
         "unknown_date": 0,
         "error": 0,
@@ -3238,10 +4349,20 @@ def run_source(
         known_urls: set[str] | None = None
         pagination = _pagination_settings(source)
         api_settings = source.get("api")
+        datastore_settings = _datastore_settings(source)
         wants_known_urls = (
-            api_settings.get("stop_after_known_pages", 0) > 0
-            if isinstance(api_settings, dict)
-            else pagination["mode"] != "none" and not source.get("list_urls")
+            (isinstance(api_settings, dict) and api_settings.get("stop_after_known_pages", 0) > 0)
+            or (
+                isinstance(datastore_settings, dict)
+                and datastore_settings.get("stop_after_known_pages", 0) > 0
+            )
+            or (
+                not isinstance(api_settings, dict)
+                and not isinstance(datastore_settings, dict)
+                and pagination["mode"] != "none"
+                and int(pagination["stop_after_known_pages"]) > 0
+                and not source.get("list_urls")
+            )
         )
         if not force and wants_known_urls:
             known_urls = {
@@ -3312,12 +4433,13 @@ def run_source(
                 if status != "skip":
                     processed += 1
             LOG.info(
-                "[%s] 完成：新增/更新 %d，跳过 %d，过期 %d，无正文 %d，"
+                "[%s] 完成：新增/更新 %d，跳过 %d，过期 %d，重复 %d，无正文 %d，"
                 "未知日期 %d，错误 %d",
                 source_name,
                 counts["ok"],
                 counts["skip"],
                 counts["old"],
+                counts["duplicate"],
                 counts["no_content"],
                 counts["unknown_date"],
                 counts["error"],
@@ -3344,9 +4466,10 @@ def run_exit_code(total: dict[str, int]) -> int:
 
     单个站点全部失败、或所有站点都没有产出且至少一个站点报错时，整轮视为失败；
     没有新文章（list_empty）不算失败，正常返回 0。no_content/unknown_date 也是
-    处理失败状态，不能因为「有记录」就当成有效产出。
+    处理失败状态，不能因为「有记录」就当成有效产出。duplicate 表示内容已由同
+    站点更早的 ok 行承载，属于有效产出（不算失败）。
     """
-    effective = sum(total.get(key, 0) for key in ("ok", "old", "skip"))
+    effective = sum(total.get(key, 0) for key in ("ok", "old", "skip", "duplicate"))
     failed = sum(total.get(key, 0) for key in ("error", "no_content", "unknown_date"))
     return 1 if effective == 0 and failed > 0 else 0
 

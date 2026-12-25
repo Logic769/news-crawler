@@ -215,6 +215,7 @@ class BodyXPathExtractJobTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "article_body_xpath": "//div[@id='ivs_content']",
                             }

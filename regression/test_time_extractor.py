@@ -72,6 +72,15 @@ class TimeExtractorTest(unittest.TestCase):
         self.assertEqual(value, "2026-11-05")
         self.assertEqual(source, "labeled_text")
 
+    def test_labeled_date_after_long_prefix_in_same_node(self) -> None:
+        html = (
+            "<html><head><meta property='article:published_time' content='2020-01-01'>"
+            "</head><body><p>" + "正" * 500 + "发布时间：2026-11-11</p></body></html>"
+        )
+        value, source = TimeExtractor().extract_with_source(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
+        self.assertEqual(source, "labeled_text")
+
     def test_script_between_label_and_date_is_skipped(self) -> None:
         html = (
             "<html><body><div>发布时间：<script>var pub='2020-01-01';</script>"
@@ -302,6 +311,44 @@ class TimeExtractorTest(unittest.TestCase):
         )
         value, source = TimeExtractor().extract_with_source(fromstring(html))
         self.assertEqual(value, "2026-11-11 09:30")
+        self.assertEqual(source, "labeled_text")
+
+    def test_labeled_date_across_window_boundary_is_not_truncated(self) -> None:
+        # 第二个标签在第一个标签后 486 字处，日期跨过 500 字窗口边界：
+        # 截断后的 2026-1 不能被当成完整日期返回，也不能退回到 meta 的旧日期。
+        html = (
+            "<html><head><meta itemprop='datePublished' content='2020-01-01'></head>"
+            "<body><p>发布时间：" + "x" * 486 + "发布时间：2026-11-11</p></body></html>"
+        )
+        value, source = TimeExtractor().extract_with_source(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
+        self.assertEqual(source, "labeled_text")
+
+    def test_lookahead_accumulates_across_text_nodes(self) -> None:
+        # 日期跨过 500 字边界且最后一位在后续 <span> 中：前瞻预算应跨节点累计。
+        html = (
+            "<html><body><p>发布时间：" + "x" * 486
+            + "发布时间：2026-11-1<span>1</span></p></body></html>"
+        )
+        value = TimeExtractor().extract_from_labeled_text(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
+
+    def test_label_outside_window_is_not_matched(self) -> None:
+        # 第二个标签位于 500 字窗口之外（索引 501），前瞻字符只能用于补全
+        # 窗口内已开始的日期，不能把窗口外的标签当成发布时间。
+        html = (
+            "<html><body><p>发布时间：" + "x" * 496 + "发布时间：2026-11-11</p>"
+            "</body></html>"
+        )
+        self.assertEqual(TimeExtractor().extract_from_labeled_text(fromstring(html)), "")
+
+    def test_labeled_date_at_480_chars_still_extracted(self) -> None:
+        html = (
+            "<html><body><p>" + "x" * 480 + "发布时间：2026-11-11</p>"
+            "</body></html>"
+        )
+        value, source = TimeExtractor().extract_with_source(fromstring(html))
+        self.assertEqual(value, "2026-11-11")
         self.assertEqual(source, "labeled_text")
 
     def test_labeled_date_does_not_cross_table_rows(self) -> None:

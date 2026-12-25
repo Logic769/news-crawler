@@ -28,6 +28,7 @@ class ExtractJobDatesTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "article_title_xpath": "//h1",
                                 "article_publish_time_xpath": "//p[@class='pub']",
@@ -108,6 +109,7 @@ class ExtractJobDatesTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "date_skew_days": 0,
                             }
@@ -188,6 +190,7 @@ class ExtractJobDatesTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "date_skew_days": 7,
                             }
@@ -252,6 +255,7 @@ class ExtractJobDatesTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "date_skew_days": 0,
                             }
@@ -340,6 +344,7 @@ class ExtractJobDatesTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "date_skew_days": 7,
                             }
@@ -426,6 +431,7 @@ class ExtractJobDatesTest(unittest.TestCase):
                         "sources": [
                             {
                                 "name": "example",
+                                "list_url": "https://example.com/list",
                                 "timezone": "Asia/Shanghai",
                                 "date_skew_days": 30,
                             }

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from lxml import etree
+
 from .config import config
 from .exceptions import NoContentException
 from .extractors import (
@@ -53,7 +55,10 @@ class GeneralNewsExtractor:
         """
         html = fix_html(html)
         normal_html = normalize_text(html) if normalize else html
-        element = html2element(normal_html)
+        try:
+            element = html2element(normal_html)
+        except (etree.ParserError, etree.XMLSyntaxError, ValueError) as exc:
+            raise NoContentException("无法解析 HTML") from exc
 
         meta_content = self._meta_extractor.extract(element)
         title, title_source = self._title_extractor.extract_with_source(

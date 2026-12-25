@@ -92,6 +92,18 @@ def main(argv: list[str] | None = None) -> int:
             article_id = str(row["article_id"])
             source = str(row["source"])
             url = str(row["url"])
+            if args.dry_run:
+                if args.fetch_html:
+                    print(f"[dry-run] {article_id} {article_archive.KIND_RAW_HTML} {url}")
+                    archived += 1
+                    continue
+                snapshot = _body_snapshot(row)
+                if snapshot is None:
+                    skipped += 1
+                    continue
+                print(f"[dry-run] {article_id} {kind} {url}")
+                archived += 1
+                continue
             payload: str | None = None
             payload_kind = kind
             content_type = "text/html; charset=utf-8"
@@ -112,10 +124,6 @@ def main(argv: list[str] | None = None) -> int:
                     skipped += 1
                     continue
                 payload, content_type = snapshot
-            if args.dry_run:
-                print(f"[dry-run] {article_id} {payload_kind} {url}")
-                archived += 1
-                continue
             try:
                 result = article_archive.archive_article(
                     conn,

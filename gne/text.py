@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import unicodedata
 
+# The legacy dynamic-programming implementation is O(len1 * len2) in Python.
+# Refuse pathologically large inputs instead of letting one page block a worker.
+MAX_LCS_CELLS = 1_000_000
+
 
 def get_longest_common_sub_string(str1: str, str2: str) -> str:
     """Return the longest common substring of two strings.
@@ -11,6 +15,8 @@ def get_longest_common_sub_string(str1: str, str2: str) -> str:
     Uses a rolling array so the auxiliary space is O(min(n, m)).
     """
     if not all([str1, str2]):
+        return ""
+    if len(str1) * len(str2) > MAX_LCS_CELLS:
         return ""
     if len(str1) < len(str2):
         str1, str2 = str2, str1
