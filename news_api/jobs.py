@@ -13,6 +13,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import analysis_contract
 import article_archive
 from news_api.db import connect
 from news_api.settings import Settings
@@ -207,7 +208,10 @@ class JobManager:
         except Exception as exc:  # 领取失败也要落 failed，否则行永久卡 queued
             LOG.exception("任务 %s 领取失败", job_id)
             try:
-                self._finish(job_id, "failed", error=f"作业领取失败: {exc}"[:2000])
+                message = analysis_contract.sanitize_log_text(
+                    f"作业领取失败: {exc}", limit=2000
+                )
+                self._finish(job_id, "failed", error=message)
             except Exception:
                 LOG.exception("任务 %s 的领取失败状态写入失败", job_id)
             return
@@ -216,12 +220,15 @@ class JobManager:
 
         payload = _decode(row["payload"], {})
         try:
-            result = execute_job(row["type"], payload, self._settings)
+            result = execute_job(row["type"], payload, self._settings, job_id=job_id)
         except BaseException as exc:  # noqa: BLE001 - 包括 KeyboardInterrupt，避免作业卡在 running
             LOG.exception("任务 %s 失败", job_id)
             try:
+                error_text = analysis_contract.sanitize_log_text(
+                    exc, limit=2000
+                ) or exc.__class__.__name__
                 self._finish(
-                    job_id, "failed", error=str(exc)[:2000] or exc.__class__.__name__
+                    job_id, "failed", error=error_text
                 )
             except Exception:  # 收尾失败不应掩盖原始异常，重启后 start() 会兜底
                 LOG.exception("任务 %s 的失败状态写入失败", job_id)

@@ -1,0 +1,447 @@
+{
+  "scanner": "OSV.dev API v1 (querybatch + vulns detail)",
+  "scanned_at": "2026-12-31T18:32:30Z",
+  "targets": {
+    "insight_runtime": {
+      "query_count": 45,
+      "ecosystems": {
+        "PyPI": 45
+      },
+      "matched_entries": 1,
+      "unique_vuln_ids": 1
+    },
+    "news_runtime": {
+      "query_count": 19,
+      "ecosystems": {
+        "PyPI": 19
+      },
+      "matched_entries": 2,
+      "unique_vuln_ids": 2
+    },
+    "web_npm": {
+      "query_count": 479,
+      "ecosystems": {
+        "npm": 479
+      },
+      "matched_entries": 17,
+      "unique_vuln_ids": 17
+    },
+    "android_maven": {
+      "query_count": 118,
+      "ecosystems": {
+        "Maven": 118
+      },
+      "matched_entries": 0,
+      "unique_vuln_ids": 0
+    }
+  },
+  "findings": [
+    {
+      "target": "web_npm",
+      "package": "cross-spawn",
+      "version": "7.0.6",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-ghv9-86vm-4v8m",
+      "aliases": [
+        "CVE-2026-137199"
+      ],
+      "severity": "CRITICAL",
+      "summary": "cross-spawn: Command injection on Windows when spawning batch files",
+      "fixed_versions": [
+        "6.0.7",
+        "7.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-ghv9-86vm-4v8m",
+      "published": "2026-12-01T02:58:48Z"
+    },
+    {
+      "target": "news_runtime",
+      "package": "lxml",
+      "version": "6.0.2",
+      "ecosystem": "PyPI",
+      "source": "news:docker/constraints.txt",
+      "id": "GHSA-vfmq-68hx-4jfw",
+      "aliases": [
+        "CVE-2026-41066",
+        "PYSEC-2026-87"
+      ],
+      "severity": "HIGH",
+      "summary": "lxml: Default configuration of iterparse() and ETCompatXMLParser() allows XXE to local files",
+      "fixed_versions": [
+        "6.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-vfmq-68hx-4jfw",
+      "published": "2026-04-21T20:38:44Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "cross-spawn",
+      "version": "7.0.6",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-m6qr-m48x-3xhh",
+      "aliases": [
+        "CVE-2026-137198"
+      ],
+      "severity": "HIGH",
+      "summary": "cross-spawn: Argument injection on Windows via backslashes before a double quote",
+      "fixed_versions": [
+        "6.0.7",
+        "7.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-m6qr-m48x-3xhh",
+      "published": "2026-12-04T00:14:09Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "cross-spawn",
+      "version": "7.0.6",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-w3gc-668g-rf8f",
+      "aliases": [
+        "CVE-2026-137197"
+      ],
+      "severity": "HIGH",
+      "summary": "cross-spawn: Command injection on Windows when the command is not a plain program name or path",
+      "fixed_versions": [
+        "6.0.8",
+        "7.1.1"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-w3gc-668g-rf8f",
+      "published": "2026-12-04T19:52:52Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "domutils",
+      "version": "3.2.2",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-42h4-gpjh-8xhf",
+      "aliases": [
+        "CVE-2026-145165"
+      ],
+      "severity": "HIGH",
+      "summary": "domutils: Many nodes from deeply nested or wide documents cause excessive CPU use in removeSubsets()",
+      "fixed_versions": [
+        "4.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-42h4-gpjh-8xhf",
+      "published": "2026-12-22T18:50:56Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "domutils",
+      "version": "3.2.2",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-67qx-9g9r-35qr",
+      "aliases": [
+        "CVE-2026-145164"
+      ],
+      "severity": "HIGH",
+      "summary": "domutils: Nested feed items multiply media objects in getFeed()",
+      "fixed_versions": [
+        "4.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-67qx-9g9r-35qr",
+      "published": "2026-12-22T19:48:52Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "js-yaml",
+      "version": "4.3.2",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-2xrw-5p2q-h55j",
+      "aliases": [
+        "CVE-2026-162278"
+      ],
+      "severity": "HIGH",
+      "summary": "js-yaml: Uncontrolled Resource Consumption",
+      "fixed_versions": [
+        "3.15.3",
+        "4.3.3"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-2xrw-5p2q-h55j",
+      "published": "2026-12-30T21:02:36Z"
+    },
+    {
+      "target": "insight_runtime",
+      "package": "pillow",
+      "version": "13.0.0",
+      "ecosystem": "PyPI",
+      "source": "insight:requirements.lock",
+      "id": "GHSA-rr9w-vmjp-9cg9",
+      "aliases": [
+        "CVE-2026-137940"
+      ],
+      "severity": "MEDIUM",
+      "summary": "Pillow: ImageMath integer division and modulo can trigger a hardware exception",
+      "fixed_versions": [],
+      "url": "https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9",
+      "published": "2026-12-22T00:26:04Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "axios",
+      "version": "1.21.1",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-26pv-57r2-4g6r",
+      "aliases": [
+        "CVE-2026-144616"
+      ],
+      "severity": "MEDIUM",
+      "summary": "Axios: allowAbsoluteUrls bypass can redirect requests from a slash-only baseURL",
+      "fixed_versions": [
+        "0.36.0",
+        "1.22.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-26pv-57r2-4g6r",
+      "published": "2026-12-04T03:30:59Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "domutils",
+      "version": "3.2.2",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-5pwf-qwq7-cwxj",
+      "aliases": [
+        "CVE-2026-145166"
+      ],
+      "severity": "MEDIUM",
+      "summary": "domutils: Deeply nested documents overflow the call stack in findOne(), existsOne() and getElementById()",
+      "fixed_versions": [
+        "4.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-5pwf-qwq7-cwxj",
+      "published": "2026-12-22T18:48:50Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "domutils",
+      "version": "3.2.2",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-f3vc-4w2g-4762",
+      "aliases": [
+        "CVE-2026-145167"
+      ],
+      "severity": "MEDIUM",
+      "summary": "domutils: Deeply nested documents overflow the call stack during text extraction",
+      "fixed_versions": [
+        "4.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-f3vc-4w2g-4762",
+      "published": "2026-12-22T18:49:00Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "domutils",
+      "version": "3.2.2",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-pvqx-4ghw-x6gp",
+      "aliases": [
+        "CVE-2026-145158"
+      ],
+      "severity": "MEDIUM",
+      "summary": "domutils: Comparing the positions of deeply nested nodes takes quadratic time",
+      "fixed_versions": [
+        "4.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-pvqx-4ghw-x6gp",
+      "published": "2026-12-22T18:48:30Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "domutils",
+      "version": "3.2.2",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-qx47-vpjg-465w",
+      "aliases": [
+        "CVE-2026-145168"
+      ],
+      "severity": "MEDIUM",
+      "summary": "domutils: Deeply nested documents make find() and findAll() take quadratic time",
+      "fixed_versions": [
+        "4.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-qx47-vpjg-465w",
+      "published": "2026-12-22T18:49:10Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "echarts",
+      "version": "5.6.0",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-fgmj-fm8m-jvvx",
+      "aliases": [
+        "CVE-2026-45249"
+      ],
+      "severity": "MEDIUM",
+      "summary": "Apache ECharts has a cross-site scripting (XSS) vulnerability",
+      "fixed_versions": [
+        "6.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-fgmj-fm8m-jvvx",
+      "published": "2026-05-26T13:30:40Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "glob",
+      "version": "13.0.7",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-ph72-6qx5-m2gq",
+      "aliases": [
+        "CVE-2026-162270"
+      ],
+      "severity": "MEDIUM",
+      "summary": "Glob: includeChildMatches:false ignore pattern built from unescaped directory name leaks children and suppresses siblings",
+      "fixed_versions": [
+        "15.0.5"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-ph72-6qx5-m2gq",
+      "published": "2026-12-30T21:25:41Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "glob",
+      "version": "13.0.7",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-qxr8-q827-836c",
+      "aliases": [
+        "CVE-2026-137196"
+      ],
+      "severity": "MEDIUM",
+      "summary": "Glob : `ignore` patterns lack the braceExpandMax limit applied to `pattern`",
+      "fixed_versions": [
+        "14.0.6"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-qxr8-q827-836c",
+      "published": "2026-12-01T01:39:39Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "minimatch",
+      "version": "10.2.6",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-c859-jr93-m5j4",
+      "aliases": [
+        "CVE-2026-140006"
+      ],
+      "severity": "MEDIUM",
+      "summary": "minimatch: minimatch.escape() output matches more or less than the literal input",
+      "fixed_versions": [
+        "11.0.8"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-c859-jr93-m5j4",
+      "published": "2026-12-01T18:06:47Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "minimatch",
+      "version": "10.2.6",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-g3hv-75wg-m249",
+      "aliases": [
+        "CVE-2026-118764"
+      ],
+      "severity": "MEDIUM",
+      "summary": "minimatch has potential denial of service via globparts amplification",
+      "fixed_versions": [
+        "11.0.1"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-g3hv-75wg-m249",
+      "published": "2026-10-30T23:09:55Z"
+    },
+    {
+      "target": "web_npm",
+      "package": "glob",
+      "version": "13.0.7",
+      "ecosystem": "npm",
+      "source": "web:wp10-web-sbom.cdx.json",
+      "id": "GHSA-w4g8-mp59-hhc3",
+      "aliases": [
+        "CVE-2026-162268"
+      ],
+      "severity": "LOW",
+      "summary": "Glob: Bypass of childrenIgnored() in GlobWalker.#step() and Processor.processPatterns() for Literal Path Prefixes",
+      "fixed_versions": [
+        "15.0.14"
+      ],
+      "url": "https://osv.dev/vulnerability/GHSA-w4g8-mp59-hhc3",
+      "published": "2026-12-31T00:30:44Z"
+    },
+    {
+      "target": "news_runtime",
+      "package": "lxml",
+      "version": "6.0.2",
+      "ecosystem": "PyPI",
+      "source": "news:docker/constraints.txt",
+      "id": "PYSEC-2026-87",
+      "aliases": [
+        "CVE-2026-41066",
+        "GHSA-vfmq-68hx-4jfw"
+      ],
+      "severity": "UNKNOWN",
+      "summary": "",
+      "fixed_versions": [
+        "6.1.0"
+      ],
+      "url": "https://osv.dev/vulnerability/PYSEC-2026-87",
+      "published": "2026-04-24T17:16:20.933Z"
+    }
+  ],
+  "summary": {
+    "total_entries": 20,
+    "unique_vuln_ids": 20,
+    "by_severity": {
+      "CRITICAL": 1,
+      "HIGH": 6,
+      "MEDIUM": 11,
+      "LOW": 1,
+      "UNKNOWN": 1
+    },
+    "by_target_severity": {
+      "insight_runtime": {
+        "MEDIUM": 1
+      },
+      "news_runtime": {
+        "HIGH": 1,
+        "UNKNOWN": 1
+      },
+      "web_npm": {
+        "CRITICAL": 1,
+        "HIGH": 5,
+        "MEDIUM": 10,
+        "LOW": 1
+      },
+      "android_maven": {}
+    },
+    "by_ecosystem": {
+      "npm": 17,
+      "PyPI": 3
+    },
+    "affected_packages": [
+      "insight_runtime:pillow==13.0.0",
+      "news_runtime:lxml==6.0.2",
+      "web_npm:axios==1.21.1",
+      "web_npm:cross-spawn==7.0.6",
+      "web_npm:domutils==3.2.2",
+      "web_npm:echarts==5.6.0",
+      "web_npm:glob==13.0.7",
+      "web_npm:js-yaml==4.3.2",
+      "web_npm:minimatch==10.2.6"
+    ]
+  }
+}

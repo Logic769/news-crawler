@@ -1,0 +1,18 @@
+{
+  "http_status": 422,
+  "headers": {},
+  "body": {
+    "error": {
+      "code": "validation_error",
+      "status": 422,
+      "message": "参数校验失败",
+      "details": [
+        {
+          "field": "q",
+          "message": "不能为空"
+        }
+      ],
+      "retryable": false
+    }
+  }
+}

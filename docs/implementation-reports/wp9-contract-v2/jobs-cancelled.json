@@ -1,0 +1,64 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "id": "job-demo-0001",
+    "status": "cancelled",
+    "payload": {
+      "limit": 10,
+      "force": false,
+      "concurrency": 1
+    },
+    "result": null,
+    "error": null,
+    "created_at": "2026-12-31T07:55:00.000Z",
+    "started_at": "2026-12-31T07:55:02.000Z",
+    "finished_at": "2026-12-31T07:56:05.000Z",
+    "analysis_run_id": 107,
+    "run_uid": "run-demo-0107",
+    "heartbeat_at": "2026-12-31T07:56:00.000Z",
+    "retry_after_at": null,
+    "error_category": null,
+    "progress": {
+      "total": 10,
+      "succeeded": 1,
+      "running": 0,
+      "queued": 4,
+      "retryable": 0,
+      "failed": 0,
+      "skipped": 5,
+      "percent": 60,
+      "by_stage": {}
+    },
+    "attempts": {
+      "max_attempts": 3,
+      "max_retry_count": 2,
+      "total_retries": 0,
+      "provider_attempts": 1,
+      "budget_deferrals": 0,
+      "by_category": {}
+    },
+    "retry_after_seconds": null,
+    "partial": false,
+    "degraded": false,
+    "recovery_attempts": 0,
+    "last_recovery_at": null,
+    "recovery": {
+      "state": "terminal",
+      "paused": false,
+      "reason_code": "",
+      "reason": "",
+      "retry_after": null,
+      "retry_after_seconds": null,
+      "next_action": "none",
+      "resume_available": false,
+      "auto_resume": false,
+      "auto_resume_enabled": false,
+      "auto_resume_attempts": 0,
+      "auto_resume_max_attempts": 3,
+      "auto_resume_exhausted": false
+    },
+    "cancel_requested_at": "2026-12-31T07:56:00.000Z",
+    "terminal_reason": "cancelled"
+  }
+}

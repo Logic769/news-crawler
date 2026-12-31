@@ -1,0 +1,10 @@
+{
+  "http_status": 409,
+  "headers": {},
+  "body": {
+    "code": 40901,
+    "msg": "清单正在生成，请稍后重试",
+    "data": null,
+    "details": null
+  }
+}

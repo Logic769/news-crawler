@@ -11,25 +11,31 @@ import time
 import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import analysis_contract
 import article_archive
 import news_crawler
+import outbox
 from news_api import __version__, config_store
 from news_api.db import (
     count_articles,
     get_article,
+    get_run,
+    list_runs,
     list_sources,
     load_timezones,
+    normalize_changes_created_since,
+    normalize_changes_since,
     ping_database,
     query_articles,
+    query_changes,
     stats,
 )
 from news_api.jobs import JobManager, JobQueueFull
@@ -42,6 +48,7 @@ from news_api.models import (
     JobCreateResponse,
     JobListResponse,
     JobOut,
+    OutboxReplayRequest,
     SiteConfigCreate,
     SiteConfigListResponse,
     SiteConfigOut,
@@ -166,6 +173,41 @@ def _wall_bound(value: str | None, *, end_of_day: bool) -> str | None:
     return parsed.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _safe_validation_details(errors: Any) -> list[dict[str, Any]]:
+    """Whitelist validation errors to loc/type/msg and mask sensitive fields.
+
+    Pydantic errors include the raw ``input``, ``ctx`` and ``url`` fields; those
+    can echo passwords/tokens back into the response (and downstream logs).
+    """
+    details: list[dict[str, Any]] = []
+    for error in errors or []:
+        if not isinstance(error, dict):
+            continue
+        raw_loc = error.get("loc", ())
+        if isinstance(raw_loc, (list, tuple)):
+            loc_items = list(raw_loc)
+        else:
+            loc_items = [raw_loc]
+        loc: list[Any] = []
+        for item in loc_items:
+            if isinstance(item, str) and analysis_contract.is_sensitive_field_name(item):
+                loc.append("<redacted>")
+            elif isinstance(item, (str, int)):
+                loc.append(item)
+            else:
+                loc.append(str(item))
+        details.append(
+            {
+                "loc": loc,
+                "type": str(error.get("type") or "value_error"),
+                "msg": analysis_contract.sanitize_error_summary(
+                    error.get("msg", ""), limit=300
+                ),
+            }
+        )
+    return details
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
 
@@ -224,7 +266,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "error": {
                     "code": "http_error",
                     "status": exc.status_code,
-                    "message": str(exc.detail),
+                    "message": analysis_contract.sanitize_log_text(
+                        exc.detail, limit=1000
+                    ),
                 }
             },
             headers=getattr(exc, "headers", None),
@@ -258,7 +302,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "code": "validation_error",
                     "status": 422,
                     "message": "请求参数不合法",
-                    "details": jsonable_encoder(exc.errors()),
+                    "details": _safe_validation_details(exc.errors()),
                 }
             },
         )
@@ -369,6 +413,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"data": data, "meta": meta}
 
     @app.get(
+        "/v1/articles/changes",
+        dependencies=auth,
+    )
+    def article_changes(
+        request: Request,
+        cursor: int | None = Query(None, ge=0),
+        updated_since: str | None = Query(None, max_length=40),
+        after_updated_at: str | None = Query(None, max_length=40),
+        after_article_id: str | None = Query(None, max_length=64),
+        created_since: str | None = Query(None, max_length=40),
+        limit: int = Query(100, ge=1, le=500),
+        overlap_seconds: int = Query(0, ge=0, le=86400),
+        overlap_events: int = Query(0, ge=0, le=1000),
+        status: str = Query(
+            "ok", pattern="^(ok|old|duplicate|no_content|unknown_date|error|all)$"
+        ),
+        include_content: bool = False,
+        namespace: str | None = Query(None, max_length=64),
+    ) -> dict[str, Any]:
+        if cursor is not None and updated_since is not None:
+            raise HTTPException(status_code=400, detail="cursor 与 updated_since 不能同时提供")
+        if after_article_id and not after_updated_at:
+            raise HTTPException(status_code=400, detail="after_article_id 需要配合 after_updated_at")
+        if after_updated_at and updated_since is None:
+            raise HTTPException(status_code=400, detail="after_updated_at 需要配合 updated_since")
+        if created_since and updated_since is not None:
+            raise HTTPException(status_code=400, detail="created_since 仅用于 cursor 模式")
+        try:
+            since_norm = (
+                normalize_changes_since(updated_since) if updated_since is not None else None
+            )
+            after_norm = (
+                normalize_changes_since(after_updated_at) if after_updated_at else None
+            )
+            created_norm = (
+                normalize_changes_created_since(created_since) if created_since else None
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            ns = analysis_contract.validate_namespace(
+                namespace if namespace is not None else analysis_contract.get_namespace()
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        timezones, default_tz = _timezones(request)
+        data, meta = query_changes(
+            request.app.state.settings.db_path,
+            cursor=cursor,
+            updated_since=since_norm,
+            after_updated_at=after_norm,
+            after_article_id=after_article_id,
+            created_since=created_norm,
+            limit=limit,
+            overlap_seconds=overlap_seconds,
+            overlap_events=overlap_events,
+            status=status,
+            include_content=include_content,
+            namespace=ns,
+            timezones=timezones,
+            default_tz=default_tz,
+        )
+        return {"data": data, "meta": meta}
+
+    @app.get(
         "/v1/articles/{article_id}",
         response_model=ArticleOut,
         dependencies=auth,
@@ -444,6 +553,82 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             default_tz=request.app.state.settings.timezone,
         )
 
+    @app.get("/v1/runs", dependencies=auth)
+    def runs(
+        request: Request,
+        status: str | None = Query(
+            None, pattern="^(running|succeeded|partial|failed|aborted|skipped)$"
+        ),
+        page: int = Query(1, ge=1, le=1_000_000),
+        page_size: int = Query(50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        data, total = list_runs(
+            request.app.state.settings.db_path,
+            status=status,
+            limit=page_size,
+            offset=(page - 1) * page_size,
+        )
+        total_pages = (total + page_size - 1) // page_size if total else 0
+        return {
+            "data": data,
+            "meta": {
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "total_pages": total_pages,
+                "has_next": page * page_size < total,
+            },
+        }
+
+    @app.get("/v1/runs/{run_id}", dependencies=auth)
+    def run_detail(run_id: str, request: Request) -> dict[str, Any]:
+        run = get_run(request.app.state.settings.db_path, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="运行记录不存在")
+        return run
+
+    @app.get("/v1/outbox/summary", dependencies=auth)
+    def outbox_summary_route(request: Request) -> dict[str, Any]:
+        return {"data": outbox.outbox_summary(request.app.state.settings.db_path)}
+
+    @app.get("/v1/outbox/dead", dependencies=auth)
+    def outbox_dead_route(
+        request: Request,
+        limit: int = Query(50, ge=1, le=1000),
+        event_id: Annotated[list[str] | None, Query()] = None,
+    ) -> dict[str, Any]:
+        rows = outbox.list_dead_events(
+            request.app.state.settings.db_path,
+            event_ids=event_id or None,
+            limit=limit,
+        )
+        return {
+            "data": rows,
+            "meta": {"count": len(rows), "limit": limit},
+        }
+
+    @app.post("/v1/outbox/replay", dependencies=auth)
+    def outbox_replay_route(
+        payload: OutboxReplayRequest, request: Request
+    ) -> dict[str, Any]:
+        settings = request.app.state.settings
+        if not payload.event_ids:
+            raise HTTPException(status_code=400, detail="event_ids 不能为空")
+        if payload.dry_run:
+            plan = outbox.plan_replay_dead(
+                settings.db_path, event_ids=payload.event_ids, limit=100
+            )
+            return {"data": plan}
+        if not settings.outbox_replay_api_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="outbox replay API 已关闭（NEWS_OUTBOX_REPLAY_API_ENABLED=0）；仅 dry_run 可用",
+            )
+        result = outbox.replay_dead_events(
+            settings.db_path, event_ids=payload.event_ids, dry_run=False, limit=100
+        )
+        return {"data": result}
+
     # ---- 站点配置管理：管理台通过 news-insight 代理调用，最终落盘到 crawler 的
     # sources.local.json。响应有意不返回 api.headers，避免把接口源密钥带到浏览器。
     @app.get(
@@ -453,7 +638,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             sites = config_store.list_sites(request.app.state.settings.config_path)
         except (OSError, ValueError) as exc:
-            raise HTTPException(status_code=500, detail=f"读取站点配置失败: {exc}") from exc
+            LOG.warning(
+                "读取站点配置失败: %s",
+                analysis_contract.sanitize_log_text(f"{type(exc).__name__}: {exc}"),
+            )
+            raise HTTPException(status_code=500, detail="读取站点配置失败") from exc
         return {"data": sites}
 
     @app.post(
@@ -471,7 +660,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"写入站点配置失败: {exc}") from exc
+            LOG.warning(
+                "写入站点配置失败: %s",
+                analysis_contract.sanitize_log_text(f"{type(exc).__name__}: {exc}"),
+            )
+            raise HTTPException(status_code=500, detail="写入站点配置失败") from exc
 
     @app.put(
         "/v1/admin/sites/{name}", response_model=SiteConfigOut, dependencies=auth
@@ -492,7 +685,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"写入站点配置失败: {exc}") from exc
+            LOG.warning(
+                "写入站点配置失败: %s",
+                analysis_contract.sanitize_log_text(f"{type(exc).__name__}: {exc}"),
+            )
+            raise HTTPException(status_code=500, detail="写入站点配置失败") from exc
         if updated is None:
             raise HTTPException(status_code=404, detail="站点不存在")
         return updated
@@ -502,7 +699,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             removed = config_store.delete_site(request.app.state.settings.config_path, name)
         except (OSError, ValueError) as exc:
-            raise HTTPException(status_code=500, detail=f"写入站点配置失败: {exc}") from exc
+            LOG.warning(
+                "写入站点配置失败: %s",
+                analysis_contract.sanitize_log_text(f"{type(exc).__name__}: {exc}"),
+            )
+            raise HTTPException(status_code=500, detail="写入站点配置失败") from exc
         if not removed:
             raise HTTPException(status_code=404, detail="站点不存在")
         return {"data": {"name": name, "deleted": True}}

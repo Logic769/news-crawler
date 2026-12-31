@@ -1,0 +1,17 @@
+{
+  "http_status": 400,
+  "headers": {},
+  "body": {
+    "code": 40001,
+    "msg": "顶层 msg 优先",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "bad_request",
+      "status": 400,
+      "message": "内层 error.message 不应覆盖",
+      "details": null,
+      "retryable": false
+    }
+  }
+}

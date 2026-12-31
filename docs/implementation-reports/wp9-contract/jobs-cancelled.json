@@ -1,0 +1,41 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "id": "job-1",
+    "status": "cancelled",
+    "payload": {
+      "type": "analyze",
+      "limit": 10
+    },
+    "result": null,
+    "error": null,
+    "created_at": "2026-12-30T22:55:00Z",
+    "started_at": "2026-12-30T22:55:02Z",
+    "finished_at": "2026-12-30T22:56:05Z",
+    "cancel_requested_at": "2026-12-30T22:56:00Z",
+    "terminal_reason": "cancelled",
+    "progress": {
+      "total": 10,
+      "succeeded": 1,
+      "running": 0,
+      "queued": 4,
+      "retryable": 0,
+      "failed": 0,
+      "skipped": 5,
+      "percent": 60,
+      "by_stage": {}
+    },
+    "attempts": {
+      "max_attempts": 3,
+      "max_retry_count": 2,
+      "total_retries": 0,
+      "provider_attempts": 1,
+      "budget_deferrals": 0,
+      "by_category": {}
+    },
+    "partial": false,
+    "degraded": false,
+    "error_category": null
+  }
+}

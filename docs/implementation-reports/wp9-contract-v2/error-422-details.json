@@ -1,0 +1,51 @@
+{
+  "http_status": 422,
+  "headers": {},
+  "body": {
+    "code": 42201,
+    "msg": "请求参数校验失败",
+    "data": null,
+    "details": [
+      {
+        "loc": [
+          "query",
+          "limit"
+        ],
+        "msg": "ensure this value is greater than 0",
+        "type": "value_error"
+      },
+      {
+        "loc": [
+          "body",
+          "type"
+        ],
+        "msg": "field required",
+        "type": "missing"
+      }
+    ],
+    "error": {
+      "code": "validation_error",
+      "status": 422,
+      "message": "请求参数校验失败",
+      "details": [
+        {
+          "loc": [
+            "query",
+            "limit"
+          ],
+          "msg": "ensure this value is greater than 0",
+          "type": "value_error"
+        },
+        {
+          "loc": [
+            "body",
+            "type"
+          ],
+          "msg": "field required",
+          "type": "missing"
+        }
+      ],
+      "retryable": false
+    }
+  }
+}

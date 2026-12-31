@@ -20,6 +20,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+import analysis_contract
 import article_archive
 import news_crawler
 from url_extract import fetch_html
@@ -94,14 +95,20 @@ def main(argv: list[str] | None = None) -> int:
             url = str(row["url"])
             if args.dry_run:
                 if args.fetch_html:
-                    print(f"[dry-run] {article_id} {article_archive.KIND_RAW_HTML} {url}")
+                    print(
+                        f"[dry-run] {article_id} {article_archive.KIND_RAW_HTML} "
+                        f"{analysis_contract.sanitize_url_for_log(url)}"
+                    )
                     archived += 1
                     continue
                 snapshot = _body_snapshot(row)
                 if snapshot is None:
                     skipped += 1
                     continue
-                print(f"[dry-run] {article_id} {kind} {url}")
+                print(
+                    f"[dry-run] {article_id} {kind} "
+                    f"{analysis_contract.sanitize_url_for_log(url)}"
+                )
                 archived += 1
                 continue
             payload: str | None = None
@@ -111,7 +118,11 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     html = fetch_html(url)
                 except Exception as exc:
-                    print(f"[{index}/{len(rows)}] 抓取失败 {url}: {exc}")
+                    print(
+                        f"[{index}/{len(rows)}] 抓取失败 "
+                        f"{analysis_contract.sanitize_url_for_log(url)}: "
+                        f"{analysis_contract.sanitize_log_text(exc)}"
+                    )
                     html = ""
                 if html:
                     payload = html
@@ -139,7 +150,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[{index}/{len(rows)}] 已归档 {article_id} {payload_kind}")
             except Exception as exc:
                 failed += 1
-                print(f"[{index}/{len(rows)}] 归档失败 {article_id}: {exc}")
+                print(
+                    f"[{index}/{len(rows)}] 归档失败 {article_id}: "
+                    f"{analysis_contract.sanitize_log_text(exc)}"
+                )
         print(
             f"完成：归档 {archived}，跳过 {skipped}，失败 {failed}"
             + ("（dry-run 未写盘）" if args.dry_run else "")

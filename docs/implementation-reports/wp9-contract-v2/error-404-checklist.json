@@ -1,0 +1,17 @@
+{
+  "http_status": 404,
+  "headers": {},
+  "body": {
+    "code": 40402,
+    "msg": "该文章没有申报准备清单",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "checklist_not_found",
+      "status": 404,
+      "message": "该文章没有申报准备清单",
+      "details": null,
+      "retryable": false
+    }
+  }
+}

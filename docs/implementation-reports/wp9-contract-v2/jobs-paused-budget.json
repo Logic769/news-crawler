@@ -1,0 +1,64 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "id": "job-demo-0001",
+    "status": "queued",
+    "payload": {
+      "limit": 10,
+      "force": false,
+      "concurrency": 1
+    },
+    "result": null,
+    "error": "LLM 预算已达硬上限，已阻止新请求",
+    "created_at": "2026-12-31T07:50:00.000Z",
+    "started_at": "2026-12-31T07:50:02.000Z",
+    "finished_at": null,
+    "analysis_run_id": 105,
+    "run_uid": "run-demo-0105",
+    "heartbeat_at": "2026-12-31T07:56:05.000Z",
+    "retry_after_at": "2026-12-31T08:05:00.000Z",
+    "error_category": "budget",
+    "progress": {
+      "total": 10,
+      "succeeded": 0,
+      "running": 0,
+      "queued": 3,
+      "retryable": 2,
+      "failed": 0,
+      "skipped": 0,
+      "percent": 0,
+      "by_stage": {}
+    },
+    "attempts": {
+      "max_attempts": 3,
+      "max_retry_count": 2,
+      "total_retries": 0,
+      "provider_attempts": 0,
+      "budget_deferrals": 2,
+      "by_category": {
+        "budget": 2
+      }
+    },
+    "retry_after_seconds": 57,
+    "partial": false,
+    "degraded": false,
+    "recovery_attempts": 0,
+    "last_recovery_at": null,
+    "recovery": {
+      "state": "paused",
+      "paused": true,
+      "reason_code": "budget_limit",
+      "reason": "已触及 LLM 预算限制，作业已暂停，请在调整预算或额度后恢复",
+      "retry_after": "2026-12-31T08:05:00.000Z",
+      "retry_after_seconds": 57,
+      "next_action": "wait",
+      "resume_available": true,
+      "auto_resume": true,
+      "auto_resume_enabled": true,
+      "auto_resume_attempts": 0,
+      "auto_resume_max_attempts": 3,
+      "auto_resume_exhausted": false
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "id": "job-1",
+    "status": "succeeded",
+    "payload": {
+      "type": "analyze",
+      "limit": 4
+    },
+    "result": {
+      "analyzed": 4,
+      "degraded_stages": [
+        "embedding"
+      ]
+    },
+    "error": null,
+    "created_at": "2026-12-30T22:55:00Z",
+    "started_at": "2026-12-30T22:55:02Z",
+    "finished_at": "2026-12-30T22:57:00Z",
+    "analysis_run_id": "ar-2",
+    "run_uid": "run-uid-2",
+    "heartbeat_at": "2026-12-30T22:56:55Z",
+    "progress": {
+      "total": 4,
+      "succeeded": 4,
+      "running": 0,
+      "queued": 0,
+      "retryable": 0,
+      "failed": 0,
+      "skipped": 0,
+      "percent": 100,
+      "by_stage": {
+        "classify": {
+          "succeeded": 4,
+          "degraded": 1
+        },
+        "embedding": {
+          "failed": 1
+        }
+      }
+    },
+    "attempts": {
+      "max_attempts": 3,
+      "max_retry_count": 2,
+      "total_retries": 0,
+      "provider_attempts": 4,
+      "budget_deferrals": 1,
+      "by_category": {
+        "budget": 1
+      }
+    },
+    "retry_after_at": null,
+    "retry_after_seconds": null,
+    "partial": false,
+    "degraded": true,
+    "error_category": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": [
+    {
+      "article_id": "demo-art-0001",
+      "favorited_at": "2026-12-30 10:00:00",
+      "title": "关于开展 2026 年度项目申报的通知（示例）",
+      "source": "demo_source_a",
+      "url": "https://example.com/articles/demo-art-0001.html",
+      "published_at": "2026-11-13 09:00:00",
+      "published_at_utc": "2026-11-13 01:00:00",
+      "category": "project_application",
+      "category_confidence": 0.91,
+      "content_length": 1200
+    },
+    {
+      "article_id": "demo-art-0002",
+      "favorited_at": "2026-12-29 09:30:00",
+      "title": "关于支持中小企业数字化转型的若干措施（示例）",
+      "source": "demo_source_b",
+      "url": "https://example.com/articles/demo-art-0002.html",
+      "published_at": "2026-11-12 08:00:00",
+      "published_at_utc": "2026-11-12 00:00:00",
+      "category": "industry_policy",
+      "category_confidence": 0.85,
+      "content_length": 800
+    }
+  ],
+  "meta": {
+    "total": 3,
+    "count": 2,
+    "limit": 2,
+    "offset": 0,
+    "has_more": true,
+    "total_scope": "exact",
+    "as_of": "2026-12-31T08:00:00.000Z"
+  }
+}

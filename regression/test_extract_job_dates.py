@@ -354,8 +354,10 @@ class ExtractJobDatesTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            today = dt.datetime.now(ZoneInfo("Asia/Shanghai")).date()
-            reference = today.replace(month=1, day=3)
+            # 固定使用历史日期，避免在 1 月初运行时 today.replace(month=1, day=3)
+            # 落到未来而被 parse_datetime 的未来日期保护拒绝；跨年语义保持不变：
+            # 列表日期为 1 月初、无年份详情写去年 12 月并保留时分与 text 来源。
+            reference = dt.date(2024, 1, 3)
             detail_date = reference.replace(year=reference.year - 1, month=12, day=28)
             detail_raw = f"{detail_date.month:02d}月{detail_date.day:02d}日 09:30"
             list_time = f"{reference.isoformat()} 00:00:00"

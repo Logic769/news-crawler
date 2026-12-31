@@ -1,0 +1,23 @@
+{
+  "http_status": 422,
+  "headers": {},
+  "body": {
+    "code": 42203,
+    "msg": "批量操作最多 100 条",
+    "data": null,
+    "details": {
+      "max_batch": 100,
+      "requested": 101
+    },
+    "error": {
+      "code": "batch_too_large",
+      "status": 422,
+      "message": "批量操作最多 100 条",
+      "details": {
+        "max_batch": 100,
+        "requested": 101
+      },
+      "retryable": false
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "id": "job-demo-0001",
+    "status": "queued",
+    "payload": {
+      "limit": 10,
+      "force": false,
+      "concurrency": 1
+    },
+    "result": null,
+    "error": "LLM 服务暂时不可用，作业已暂停",
+    "created_at": "2026-12-31T07:10:38.000Z",
+    "started_at": "2026-12-31T07:10:38.000Z",
+    "finished_at": null,
+    "analysis_run_id": 106,
+    "run_uid": "run-demo-0106",
+    "heartbeat_at": "2026-12-31T07:18:44.876Z",
+    "retry_after_at": "2026-12-31T08:00:00.000Z",
+    "error_category": "circuit_open",
+    "progress": {
+      "total": 10,
+      "succeeded": 0,
+      "running": 0,
+      "queued": 8,
+      "retryable": 2,
+      "failed": 0,
+      "skipped": 0,
+      "percent": 0,
+      "by_stage": {}
+    },
+    "attempts": {
+      "max_attempts": 3,
+      "max_retry_count": 2,
+      "total_retries": 2,
+      "provider_attempts": 3,
+      "budget_deferrals": 0,
+      "by_category": {
+        "circuit_open": 2
+      }
+    },
+    "retry_after_seconds": 0,
+    "partial": false,
+    "degraded": false,
+    "recovery_attempts": 1,
+    "last_recovery_at": "2026-12-31T07:56:00.000Z",
+    "recovery": {
+      "state": "paused",
+      "paused": true,
+      "reason_code": "llm_circuit_open",
+      "reason": "LLM 服务暂时不可用，作业已暂停，将在冷却结束后重试",
+      "retry_after": "2026-12-31T08:00:00.000Z",
+      "retry_after_seconds": 0,
+      "next_action": "manual_resume",
+      "resume_available": true,
+      "auto_resume": false,
+      "auto_resume_enabled": false,
+      "auto_resume_attempts": 1,
+      "auto_resume_max_attempts": 3,
+      "auto_resume_exhausted": false
+    }
+  }
+}

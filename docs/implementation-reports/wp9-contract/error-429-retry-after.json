@@ -1,0 +1,19 @@
+{
+  "http_status": 429,
+  "headers": {
+    "Retry-After": "2"
+  },
+  "body": {
+    "code": 42901,
+    "msg": "待处理作业过多，请稍后再试",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "too_many_jobs",
+      "status": 429,
+      "message": "待处理作业过多，请稍后再试",
+      "retryable": true,
+      "retry_after_seconds": 2
+    }
+  }
+}

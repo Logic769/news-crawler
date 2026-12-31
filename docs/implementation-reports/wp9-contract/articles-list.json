@@ -1,0 +1,57 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": [
+    {
+      "article_id": "a1",
+      "source": "ctp_kjb",
+      "url": "https://example.com/a1.html",
+      "title": "关于开展 2026 年度项目申报的通知",
+      "published_at": "2026-11-13 09:00:00",
+      "published_at_utc": "2026-11-13 01:00:00",
+      "content_length": 1200,
+      "category": "project_application",
+      "category_confidence": 0.91,
+      "industry": "new_materials",
+      "industry_confidence": 0.8,
+      "analyzed_at": "2026-11-13 10:00:00",
+      "tags": [
+        {
+          "tag": "apply_deadline",
+          "confidence": 0.8,
+          "engine": "llm"
+        }
+      ],
+      "body": null,
+      "value_score": 0.88,
+      "value_band": "high"
+    },
+    {
+      "article_id": "a2",
+      "source": "shpolicy_ssme",
+      "url": "https://example.com/a2.html",
+      "title": "关于支持中小企业数字化转型的若干措施",
+      "published_at": "2026-11-12 08:00:00",
+      "published_at_utc": "2026-11-12 00:00:00",
+      "content_length": 800,
+      "category": "industry_policy",
+      "category_confidence": 0.85,
+      "industry": null,
+      "industry_confidence": null,
+      "analyzed_at": "2026-11-12 09:00:00",
+      "tags": [],
+      "body": null,
+      "value_score": 0.72,
+      "value_band": "medium"
+    }
+  ],
+  "meta": {
+    "total": 2,
+    "limit": 20,
+    "offset": 0,
+    "sort": "published_desc",
+    "undated_excluded": 1,
+    "total_scope": "exact",
+    "has_more": false
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "requested_count": 4,
+    "unique_count": 3,
+    "removed_count": 1,
+    "not_removed_count": 2,
+    "failed_count": 0,
+    "favorite_total": 4,
+    "idempotent_replay": false,
+    "results": [
+      {
+        "article_id": "demo-art-0001",
+        "status": "removed",
+        "removed": true,
+        "removed_count": 1,
+        "code": null,
+        "retryable": false
+      },
+      {
+        "article_id": "demo-art-0002",
+        "status": "already_absent",
+        "removed": false,
+        "removed_count": 0,
+        "code": "not_favorited",
+        "retryable": false
+      },
+      {
+        "article_id": "not a valid id!!",
+        "status": "invalid",
+        "removed": false,
+        "removed_count": 0,
+        "code": "invalid_article_id",
+        "retryable": false
+      }
+    ]
+  },
+  "meta": {
+    "favorite_total": 4,
+    "count": 3
+  }
+}

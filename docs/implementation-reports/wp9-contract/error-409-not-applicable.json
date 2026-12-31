@@ -1,0 +1,10 @@
+{
+  "http_status": 409,
+  "headers": {},
+  "body": {
+    "code": 40902,
+    "msg": "该文章不是项目申报类，无法生成清单",
+    "data": null,
+    "details": null
+  }
+}

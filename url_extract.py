@@ -21,6 +21,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from lxml import etree
 
+import analysis_contract
 from gne import GeneralNewsExtractor, NoContentException
 from html_sanitize import sanitize_body_html
 
@@ -804,14 +805,20 @@ def fetch_html_with_browser(
     try:
         _require_http_url(url)
     except ValueError as exc:
-        LOG.warning("浏览器回退目标不是 http(s)：%s", exc)
+        LOG.warning(
+            "浏览器回退目标不是 http(s)：%s",
+            analysis_contract.sanitize_log_text(exc),
+        )
         return None
 
     if url_validator is not None:
         try:
             url_validator(url)
         except Exception as exc:
-            LOG.warning("浏览器回退目标被拒绝：%s", exc)
+            LOG.warning(
+                "浏览器回退目标被拒绝：%s",
+                analysis_contract.sanitize_log_text(exc),
+            )
             return None
 
     page = None
@@ -847,7 +854,11 @@ def fetch_html_with_browser(
                 try:
                     url_validator(request.url)
                 except Exception as exc:
-                    LOG.warning("浏览器请求目标被拒绝（%s）：%s", exc, request.url)
+                    LOG.warning(
+                        "浏览器请求目标被拒绝（%s）：%s",
+                        analysis_contract.sanitize_log_text(exc),
+                        analysis_contract.sanitize_url_for_log(request.url),
+                    )
                     route.abort()
                     return
                 route.continue_()
@@ -866,7 +877,13 @@ def fetch_html_with_browser(
                     try:
                         url_validator(probe)
                     except Exception as exc:
-                        LOG.warning("浏览器 WebSocket 目标被拒绝（%s）：%s", exc, websocket.url)
+                        LOG.warning(
+                            "浏览器 WebSocket 目标被拒绝（%s）：%s",
+                            analysis_contract.sanitize_log_text(exc),
+                            analysis_contract.sanitize_url_for_log(
+                                websocket.url
+                            ),
+                        )
                         websocket.close()
                         return
                     websocket.connect_to_server()
@@ -895,7 +912,9 @@ def fetch_html_with_browser(
                 final_url_sink.append(url)
         return page.content()
     except Exception as exc:
-        LOG.warning("浏览器回退失败：%s", exc)
+        LOG.warning(
+            "浏览器回退失败：%s", analysis_contract.sanitize_log_text(exc)
+        )
         # 只有浏览器真的断开（进程崩溃/被系统杀掉）才丢掉线程状态；
         # 单页导航失败（超时、4xx、DNS 失败）不应销毁可复用的浏览器。
         # is_connected() 在 driver 已崩时自身会抛错，因此必须单独保护，
@@ -1194,14 +1213,14 @@ def fetch_json(
             LOG.error(
                 "SSL 证书校验失败，按默认严格策略中止：%s。"
                 "确认该站点可信后可设置 %s=1 允许降级。",
-                url,
+                analysis_contract.sanitize_url_for_log(url),
                 INSECURE_SSL_ENV,
             )
             raise
         LOG.warning(
             "SSL 证书校验失败，已按 %s=1 降级为不校验重试（存在中间人风险）：%s",
             INSECURE_SSL_ENV,
-            url,
+            analysis_contract.sanitize_url_for_log(url),
         )
         raw, charset = _fetch(_unverified_ssl_context())
 
@@ -1389,16 +1408,16 @@ def fetch_html(
             LOG.error(
                 "SSL 证书校验失败，按默认严格策略中止：%s（%s）。"
                 "确认该站点可信后可设置 %s=1 允许降级。",
-                url,
-                exc.reason,
+                analysis_contract.sanitize_url_for_log(url),
+                analysis_contract.sanitize_log_text(exc.reason),
                 INSECURE_SSL_ENV,
             )
             raise
         LOG.warning(
             "SSL 证书校验失败，已按 %s=1 降级为不校验重试（存在中间人风险）：%s（%s）",
             INSECURE_SSL_ENV,
-            url,
-            exc.reason,
+            analysis_contract.sanitize_url_for_log(url),
+            analysis_contract.sanitize_log_text(exc.reason),
         )
         context = _unverified_ssl_context()
         raw, charset, final_url = _fetch(context)
@@ -1409,7 +1428,10 @@ def fetch_html(
         retry_url = final_url or url
         if url_validator is not None:
             url_validator(retry_url)
-        LOG.info("检测到 EO_Bot 反爬挑战，携带 cookie 重试一次：%s", retry_url)
+        LOG.info(
+            "检测到 EO_Bot 反爬挑战，携带 cookie 重试一次：%s",
+            analysis_contract.sanitize_url_for_log(retry_url),
+        )
         raw, charset, final_url = _fetch(context, {"Cookie": cookie}, retry_url)
         text = _decode_bytes(raw, charset, sniff_html=True)
     if final_url_sink is not None:
@@ -1607,7 +1629,10 @@ def extract_from_html(
     ):
         # 部分站点对已删除/不存在的文章返回 HTTP 200 + 错误页正文。这种页面
         # 不需要浏览器回退（渲染后仍是同一错误页），直接按无法提取正文返回。
-        LOG.info("页面为错误页（HTTP 200 返回错误页），按无法提取正文处理: %s", url)
+        LOG.info(
+            "页面为错误页（HTTP 200 返回错误页），按无法提取正文处理: %s",
+            analysis_contract.sanitize_url_for_log(url),
+        )
         return None
 
     if result is None or content_needs_render(result.get("content")):
@@ -1664,7 +1689,10 @@ def extract_from_html(
                 LOG.info("浏览器渲染后仍无法提取正文。可能是列表页，或不是新闻文章页。")
                 return None
             if content_is_error_page(result.get("title"), result.get("content")):
-                LOG.info("浏览器渲染后页面为错误页，按无法提取正文处理: %s", url)
+                LOG.info(
+                    "浏览器渲染后页面为错误页，按无法提取正文处理: %s",
+                    analysis_contract.sanitize_url_for_log(url),
+                )
                 return None
             if content_needs_render(result.get("content")):
                 if not content_is_too_short(result.get("content")):
@@ -1679,7 +1707,11 @@ def extract_from_html(
     try:
         result["body_html"] = sanitize_body_html(result.get("body_html"), url)
     except Exception:  # noqa: BLE001 - 清洗失败按无 HTML 降级，不中断入库
-        LOG.warning("正文 HTML 清洗失败，已按空 HTML 处理: %s", url, exc_info=True)
+        LOG.warning(
+            "正文 HTML 清洗失败，已按空 HTML 处理: %s",
+            analysis_contract.sanitize_url_for_log(url),
+            exc_info=True,
+        )
         result["body_html"] = ""
     result["_source_html"] = html
     return _with_final_url(result)
@@ -1703,7 +1735,7 @@ def extract_article(
     final_url_sink 非空时追加重定向后的最终 URL（HTTP 抓取取 resp.geturl()，
     浏览器回退取 page.url），供调用方在入库前校验落地页仍属于允许的源。
     """
-    LOG.info("正在抓取: %s", url)
+    LOG.info("正在抓取: %s", analysis_contract.sanitize_url_for_log(url))
     already_rendered = False
     final_url = ""
     try:
@@ -1742,7 +1774,10 @@ def extract_article(
         ConnectionError,
         http.client.HTTPException,
     ) as exc:
-        LOG.warning("抓取失败（网络错误或网址无效）：%s", exc)
+        LOG.warning(
+            "抓取失败（网络错误或网址无效）：%s",
+            analysis_contract.sanitize_log_text(exc),
+        )
         return None
 
     result = extract_from_html(
@@ -1800,4 +1835,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

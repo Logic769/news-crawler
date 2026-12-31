@@ -104,6 +104,22 @@ jobs:
           python -m pip install --quiet pyyaml
           python -c "import glob,yaml; files=glob.glob('.github/workflows/*.yml')+['docker-compose.yml']; [yaml.safe_load(open(f,encoding='utf-8')) for f in files]; print('YAML OK:', files)"
 
+  supply-chain:
+    name: supply chain (pinned inputs + SBOM)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # 只读门禁（stdlib、无 fix）：基础镜像 digest、constraints 使用、SBOM 与 constraints 绑定。
+      - name: Verify supply chain inputs
+        run: python scripts/check_supply_chain.py
+
   docker-build:
     name: docker build + container smoke
     runs-on: ubuntu-latest

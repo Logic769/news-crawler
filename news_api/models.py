@@ -105,6 +105,12 @@ class ArticleOut(BaseModel):
     error: str | None = None
     fetched_at: str | None = None
     updated_at: str | None = None
+    # WP3 兼容增补（全部可空，旧客户端可忽略）：分析输入指纹与最近运行。
+    analysis_hash: str | None = None
+    analysis_hash_version: str | None = None
+    body_content_hash: str | None = None
+    last_run_id: str | None = None
+    ingested_event_seq: int | None = None
 
 
 class PageMeta(BaseModel):
@@ -246,6 +252,27 @@ class SiteConfigUpdate(BaseModel):
         if not re.match(r"^https?://", value, re.IGNORECASE):
             raise ValueError("list_url 必须是 http:// 或 https:// 开头")
         return value
+
+
+class OutboxReplayRequest(BaseModel):
+    """WP2 outbox dead replay request (dry_run always allowed; mutate is gated)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_ids: list[str] = Field(default_factory=list, max_length=100)
+    dry_run: bool = True
+
+    @field_validator("event_ids")
+    @classmethod
+    def _validate_event_ids(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            text = str(item).strip()
+            if not text or len(text) > 128:
+                raise ValueError("event_id 长度必须在 1-128 之间")
+            if text not in cleaned:
+                cleaned.append(text)
+        return cleaned
 
 
 class HealthOut(BaseModel):

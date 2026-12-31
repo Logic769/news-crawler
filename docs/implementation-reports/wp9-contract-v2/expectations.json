@@ -1,0 +1,1380 @@
+{
+  "contract_version": "2026-12-31.2",
+  "schema_version": 2,
+  "status": "frozen",
+  "frozen_at": "2026-12-31",
+  "authority_dir": "E:\\news\\docs\\implementation-reports\\wp9-contract-v2",
+  "mirrors": [
+    "E:\\insight-web\\tests\\fixtures\\contract-v2",
+    "E:\\androidapp\\app\\src\\test\\resources\\contract-v2"
+  ],
+  "manifest": {
+    "file": "manifest.sha256",
+    "algorithm": "sha256",
+    "format": "<64位小写hex><两个空格><目录内相对路径>",
+    "excludes": [
+      "manifest.sha256"
+    ],
+    "covers": "本目录其余所有文件（JSON fixtures、expectations.json、README.md、verify.mjs）",
+    "mirror_rule": "三处目录所有文件必须逐字节一致，SHA-256 相同；客户端测试先校验 manifest 再消费",
+    "verify_command": "node verify.mjs"
+  },
+  "fixture_shapes": {
+    "success_and_pagination": "纯响应体 {code,msg,data,meta?}；http_status/headers 由 expectations.json 给出",
+    "error": "{http_status,headers,body}；body 为错误响应体",
+    "synthetic_data_only": "所有 ID、标题、正文、时间均为合成脱敏示例，不来自生产数据、真实用户或密钥"
+  },
+  "envelope_rules": {
+    "success": {
+      "code": 0,
+      "msg": "ok",
+      "data_required": true,
+      "meta_optional": true
+    },
+    "error": {
+      "http_ge_400": true,
+      "top_level_fields": [
+        "code",
+        "msg",
+        "data",
+        "details?"
+      ],
+      "nested_error_fields": [
+        "code",
+        "status",
+        "message",
+        "details?",
+        "retryable",
+        "retry_after_seconds?",
+        "retry_after_at?"
+      ],
+      "legacy_compatible": "旧客户端继续读取顶层 code/msg/data/details；新客户端优先读取 error.*，缺失时回退旧形状",
+      "message_priority": [
+        "顶层 msg",
+        "error.message",
+        "detail",
+        "HTTP 状态兜底"
+      ],
+      "retry_after_consistency": "存在 Retry-After 响应头时，与 error.retry_after_seconds 一致；客户端等待计算以响应头优先",
+      "retryable_false_rule": "服务端显式 error.retryable=false 时，即使 503/5xx 也不得自动重试（含 GET）",
+      "forbidden_in_error": [
+        "traceback",
+        "SQL",
+        "provider 原始响应",
+        "内部 URL",
+        "密钥",
+        "个人敏感信息"
+      ]
+    }
+  },
+  "recovery_classes": {
+    "reauth": {
+      "http": [
+        401
+      ],
+      "user_action": "提示会话已过期并重新登录",
+      "auto_retry_get": false,
+      "auto_retry_write": false
+    },
+    "permission": {
+      "http": [
+        403
+      ],
+      "user_action": "提示当前账号无权限/联系管理员",
+      "auto_retry_get": false,
+      "auto_retry_write": false
+    },
+    "not_found": {
+      "http": [
+        404
+      ],
+      "user_action": "提示内容不存在/已下线并返回列表",
+      "auto_retry_get": false,
+      "auto_retry_write": false
+    },
+    "conflict": {
+      "http": [
+        409
+      ],
+      "user_action": "提示状态已变化/操作冲突；刷新后重试或说明不可恢复",
+      "auto_retry_get": false,
+      "auto_retry_write": false
+    },
+    "validation": {
+      "http": [
+        400,
+        422
+      ],
+      "user_action": "指出字段/最大批量/无效项；修正后由用户重新提交",
+      "auto_retry_get": false,
+      "auto_retry_write": false
+    },
+    "retry_wait": {
+      "condition": "429/503/504 且 retryable=true 且有 retry_after_seconds",
+      "user_action": "显示服务繁忙/暂停与等待秒数，提供有限等待或手动重试；写请求需用户确认或复用幂等键",
+      "auto_retry_get": "limited_by_retry_after_and_cap",
+      "auto_retry_write": "never_automatic"
+    },
+    "retry_later": {
+      "condition": "5xx/网络/timeout 无明确等待，或 retryable=false 的 5xx",
+      "user_action": "保留已加载/已提交状态并允许手动重试；GET 仅在 retryable=true 时有界退避",
+      "auto_retry_get": "limited_only_if_retryable",
+      "auto_retry_write": "never_automatic"
+    },
+    "none": {
+      "condition": "2xx 且 code=0",
+      "user_action": "成功",
+      "auto_retry_get": false,
+      "auto_retry_write": false
+    }
+  },
+  "pagination_meta_rules": {
+    "fields": [
+      "total",
+      "count",
+      "limit",
+      "offset",
+      "has_more",
+      "total_scope",
+      "as_of?"
+    ],
+    "total_scope_values": [
+      "exact",
+      "lower_bound"
+    ],
+    "alias_compat": "旧 search 的 total_scope=candidate 仅作为 lower_bound 兼容读取；新响应不再输出 candidate",
+    "has_more": "exact 时为 offset + count < total；lower_bound/截断时保守为 true（除非确定没有更多）",
+    "count": "本页 data 实际返回条数；search 为 groups[].items 实际渲染总条数",
+    "legacy_missing_scope": "缺失 total_scope 时旧客户端按旧逻辑展示；新客户端不得宣称精确共 N 条"
+  },
+  "history_write_owner": {
+    "decision": "server_detail_get_is_single_owner",
+    "owner": "GET /v1/articles/{article_id} 成功后由后端自动记录历史（已登录用户）",
+    "opt_out": "GET /v1/articles/{article_id}?record_history=false 供预取/后台请求跳过",
+    "compat_endpoint": "POST /v1/me/history",
+    "compat_usage": "仅作兼容/显式回补入口，不是正常详情流程的第二写者",
+    "client_rules": {
+      "web": "只调用详情 GET；详情成功后不得额外 POST /v1/me/history（现有 Web 已满足，account.ts 中的函数仅保留兼容）",
+      "android": "打开详情只触发一次 GET /v1/articles/{id}；ArticleViewModel 不得在详情成功后启动 recordHistory POST",
+      "backfill": "仅用户显式回补/离线补偿时调用 POST /v1/me/history，可带 Idempotency-Key",
+      "prefetch": "预取/后台请求传 record_history=false"
+    },
+    "backend_assertions": [
+      "已登录首次 GET 后 browse_history 恰为 1 行",
+      "同一文章连续 GET 仍为 1 行且 viewed_at 更新",
+      "匿名 GET 不写历史",
+      "只读库 GET 仍 200 且不写历史",
+      "显式 POST /v1/me/history 仍可写（兼容）"
+    ]
+  },
+  "idempotency": {
+    "header": "Idempotency-Key",
+    "scope": "(actor, HTTP method, route template, key)",
+    "ttl_seconds": 86400,
+    "rules": [
+      "同 key + 同 canonical body 重放原响应，不重复执行业务写；batch-delete 重放响应 data.idempotent_replay=true 或响应头 Idempotent-Replayed: true",
+      "同 key + 不同 body 返回 HTTP 409，error.code=idempotency_key_conflict，retryable=false，不执行写、不自动重试",
+      "写请求默认不自动重试；超时不确定时用户重试必须复用同一 key；新的用户动作生成新 key",
+      "POST /v1/jobs 同 key 同 payload 重放同一 job_id（即使首个 job 已终态），不创建第二个作业；不同 payload 返回 409 idempotency_key_conflict",
+      "POST /v1/articles/{id}/checklist 且 force=true 同 key 只调用一次 LLM",
+      "管理端创建用户/重置密码等一次性凭据响应不得缓存明文凭据：重放返回 temporary_password=null、replayed=true 并提示重新生成"
+    ]
+  },
+  "derive_job_view_state_rules": [
+    {
+      "priority": 1,
+      "condition": "status == 'cancelled'",
+      "view_state": "cancelled"
+    },
+    {
+      "priority": 2,
+      "condition": "status == 'failed'",
+      "view_state": "failed"
+    },
+    {
+      "priority": 3,
+      "condition": "status == 'partial' or (status == 'succeeded' and partial == true)",
+      "view_state": "partial"
+    },
+    {
+      "priority": 4,
+      "condition": "status == 'succeeded' and degraded == true",
+      "view_state": "degraded"
+    },
+    {
+      "priority": 5,
+      "condition": "status == 'succeeded'",
+      "view_state": "succeeded"
+    },
+    {
+      "priority": 6,
+      "condition": "status == 'queued' and (recovery.paused == true or error_category in ['budget','circuit_open','kill_switch'] or (retry_after_seconds != null and retry_after_seconds > 0 and error_category))",
+      "view_state": "paused"
+    },
+    {
+      "priority": 7,
+      "condition": "status == 'queued'",
+      "view_state": "queued"
+    },
+    {
+      "priority": 8,
+      "condition": "status == 'running'",
+      "view_state": "running"
+    },
+    {
+      "priority": 9,
+      "condition": "otherwise",
+      "view_state": "unknown"
+    }
+  ],
+  "job_state_notes": [
+    "服务端持久 status 仅 queued/running/succeeded/failed；cancelled 仅保留给未来显式取消，客户端停止轮询绝不生成 cancelled",
+    "partial/degraded 不写入旧 status，由 partial/degraded 布尔标志表达；客户端 view_state 分别为 partial/degraded",
+    "paused 由 status=queued 且 paused 条件派生，不写入旧 status；服务端 recovery 为 WP1 additive 权威提示，旧服务无 recovery 时按 derive_job_view_state_rules 兜底",
+    "终态：succeeded（含 partial/degraded 标志）、partial、failed、cancelled；queued/running/paused 非终态",
+    "retry_after_seconds/retry_after_at 存在时用于等待提示与轮询间隔（上限 60s）；retry_after_seconds=0 且仍 paused 表示冷却已过，应提示等待管理员恢复或自动恢复",
+    "cancelled 为未来显式取消保留；当前后端无取消接口且 job_recovery_view 尚未处理 cancelled；未来实现取消时 recovery.state 应为 terminal、paused=false、reason_code=\"\"、next_action=none（与 jobs-cancelled.json 对齐）"
+  ],
+  "errors": [
+    {
+      "file": "error-400-msg-priority.json",
+      "endpoint": "any /v1 endpoint",
+      "http_status": 400,
+      "business_code": 40001,
+      "machine_code": "bad_request",
+      "display_message": "顶层 msg 优先",
+      "recovery_class": "validation",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "note": "顶层 msg 优先级高于 error.message"
+    },
+    {
+      "file": "error-401.json",
+      "endpoint": "any authenticated /v1 endpoint",
+      "http_status": 401,
+      "business_code": 40101,
+      "machine_code": "unauthorized",
+      "display_message": "未登录或登录已过期",
+      "recovery_class": "reauth",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-403.json",
+      "endpoint": "operator/admin endpoint",
+      "http_status": 403,
+      "business_code": 40301,
+      "machine_code": "permission",
+      "display_message": "当前账号无权执行该操作",
+      "recovery_class": "permission",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-404-article.json",
+      "endpoint": "GET /v1/articles/{article_id}",
+      "http_status": 404,
+      "business_code": 40401,
+      "machine_code": "article_not_found",
+      "display_message": "文章不存在",
+      "recovery_class": "not_found",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-404-checklist.json",
+      "endpoint": "GET /v1/articles/{article_id}/checklist",
+      "http_status": 404,
+      "business_code": 40402,
+      "machine_code": "checklist_not_found",
+      "display_message": "该文章没有申报准备清单",
+      "recovery_class": "not_found",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-404-job.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 404,
+      "business_code": 40403,
+      "machine_code": "job_not_found",
+      "display_message": "未找到分析任务",
+      "recovery_class": "not_found",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-409-lock.json",
+      "endpoint": "POST /v1/articles/{id}/checklist",
+      "http_status": 409,
+      "business_code": 40901,
+      "machine_code": "checklist_locked",
+      "display_message": "清单正在生成，请稍后重试",
+      "recovery_class": "conflict",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-409-not-applicable.json",
+      "endpoint": "POST /v1/articles/{id}/checklist",
+      "http_status": 409,
+      "business_code": 40902,
+      "machine_code": "checklist_not_applicable",
+      "display_message": "该文章不是项目申报类，无法生成清单",
+      "recovery_class": "conflict",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-409-job-not-resumable.json",
+      "endpoint": "POST /v1/jobs/{id}/resume",
+      "http_status": 409,
+      "business_code": 40903,
+      "machine_code": "job_not_resumable",
+      "display_message": "作业当前状态不可恢复",
+      "recovery_class": "conflict",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-409-idempotency-conflict.json",
+      "endpoint": "any write endpoint accepting Idempotency-Key",
+      "http_status": 409,
+      "business_code": 40904,
+      "machine_code": "idempotency_key_conflict",
+      "display_message": "幂等键已用于不同的请求",
+      "recovery_class": "conflict",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "note": "同 key 不同 body；不执行业务写，不自动重试"
+    },
+    {
+      "file": "error-422-details.json",
+      "endpoint": "request validation",
+      "http_status": 422,
+      "business_code": 42201,
+      "machine_code": "validation_error",
+      "display_message": "请求参数校验失败",
+      "recovery_class": "validation",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "details_path": "body.error.details"
+    },
+    {
+      "file": "error-422-batch-too-large.json",
+      "endpoint": "POST /v1/me/favorites/batch-delete",
+      "http_status": 422,
+      "business_code": 42203,
+      "machine_code": "batch_too_large",
+      "display_message": "批量操作最多 100 条",
+      "recovery_class": "validation",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "details_path": "body.error.details",
+      "details": {
+        "max_batch": 100,
+        "requested": 101
+      },
+      "note": "客户端按 <=100 分块，不得整批重试"
+    },
+    {
+      "file": "error-429-retry-after.json",
+      "endpoint": "POST /v1/jobs or rate-limited endpoint",
+      "http_status": 429,
+      "business_code": 42901,
+      "machine_code": "too_many_jobs",
+      "display_message": "待处理作业过多，请稍后再试",
+      "recovery_class": "retry_wait",
+      "retryable": true,
+      "retry_after_seconds": 2,
+      "retry_after_at": "2026-12-31T08:00:02.000Z",
+      "retry_after_header": 2,
+      "auto_retry_get": true,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-429-no-retry-after.json",
+      "endpoint": "POST /v1/auth/login",
+      "http_status": 429,
+      "business_code": 42901,
+      "machine_code": "rate_limited",
+      "display_message": "登录尝试过于频繁，请稍后再试",
+      "recovery_class": "retry_later",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "note": "无 Retry-After 的 429 不自动重试"
+    },
+    {
+      "file": "error-500.json",
+      "endpoint": "any /v1 endpoint",
+      "http_status": 500,
+      "business_code": 50001,
+      "machine_code": "internal_error",
+      "display_message": "服务器内部错误",
+      "recovery_class": "retry_later",
+      "retryable": true,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": true,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "note": "GET 可有限退避重试；写请求不自动重试；不透出堆栈"
+    },
+    {
+      "file": "error-503-retry-after.json",
+      "endpoint": "LLM-dependent / any /v1 endpoint",
+      "http_status": 503,
+      "business_code": 50301,
+      "machine_code": "llm_paused",
+      "display_message": "LLM 服务暂停，请稍后再试",
+      "recovery_class": "retry_wait",
+      "retryable": true,
+      "retry_after_seconds": 60,
+      "retry_after_at": "2026-12-31T08:01:00.000Z",
+      "retry_after_header": 60,
+      "auto_retry_get": true,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true
+    },
+    {
+      "file": "error-503-not-retryable.json",
+      "endpoint": "write endpoint on read-only deployment",
+      "http_status": 503,
+      "business_code": 50301,
+      "machine_code": "db_readonly",
+      "display_message": "服务处于只读模式，暂时无法写入",
+      "recovery_class": "retry_later",
+      "retryable": false,
+      "retry_after_seconds": 60,
+      "retry_after_at": "2026-12-31T08:01:00.000Z",
+      "retry_after_header": 60,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "note": "显式 retryable=false 压制 503 自动重试（含 GET）"
+    },
+    {
+      "file": "batch-delete-error-503.json",
+      "endpoint": "POST /v1/me/favorites/batch-delete",
+      "http_status": 503,
+      "business_code": 50301,
+      "machine_code": "db_busy",
+      "display_message": "数据库繁忙，请稍后重试",
+      "recovery_class": "retry_wait",
+      "retryable": true,
+      "retry_after_seconds": 1,
+      "retry_after_at": "2026-12-31T08:00:01.000Z",
+      "retry_after_header": 1,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_plus_error",
+      "legacy_top_level_present": true,
+      "nested_error_present": true,
+      "note": "整批回滚，无部分 results；客户端不先扣减本地总数，用同一 Idempotency-Key 有界重试或刷新列表对账"
+    },
+    {
+      "file": "error-422-fastapi-detail.json",
+      "endpoint": "legacy FastAPI validation response",
+      "http_status": 422,
+      "business_code": null,
+      "machine_code": null,
+      "display_message": null,
+      "recovery_class": "validation",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "fastapi_detail_only",
+      "legacy_top_level_present": false,
+      "nested_error_present": false,
+      "note": "客户端回退解析 detail 数组"
+    },
+    {
+      "file": "error-422-legacy-error-object.json",
+      "endpoint": "legacy error object response",
+      "http_status": 422,
+      "business_code": null,
+      "machine_code": "validation_error",
+      "display_message": "参数校验失败",
+      "recovery_class": "validation",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "error_object_only",
+      "legacy_top_level_present": false,
+      "nested_error_present": true,
+      "note": "只有旧 error 对象，无顶层 envelope；客户端仍应可解析"
+    },
+    {
+      "file": "error-legacy-top-level-404.json",
+      "endpoint": "legacy top-level-only response",
+      "http_status": 404,
+      "business_code": 40401,
+      "machine_code": null,
+      "display_message": "文章不存在",
+      "recovery_class": "not_found",
+      "retryable": false,
+      "retry_after_seconds": null,
+      "retry_after_at": null,
+      "retry_after_header": null,
+      "auto_retry_get": false,
+      "auto_retry_write": false,
+      "legacy_shape": "top_level_only",
+      "legacy_top_level_present": true,
+      "nested_error_present": false,
+      "note": "旧服务只有顶层 {code,msg,data,details?}，新客户端按状态码/业务码兜底分类"
+    }
+  ],
+  "pagination": [
+    {
+      "file": "articles-list.json",
+      "endpoint": "GET /v1/articles",
+      "http_status": 200,
+      "headers": {},
+      "meta_path": "meta",
+      "data_path": "data",
+      "total_scope": "exact",
+      "total": 2,
+      "count": 2,
+      "limit": 20,
+      "offset": 0,
+      "has_more": false,
+      "as_of": "2026-12-31T08:00:00.000Z",
+      "sort": "published_desc",
+      "undated_excluded": 1,
+      "expected_ids": [
+        "demo-art-0001",
+        "demo-art-0002"
+      ],
+      "assertions": {
+        "has_more_formula": "offset + count < total == false",
+        "total_is_exact": true,
+        "body_field_absent_on_list": true
+      }
+    },
+    {
+      "file": "favorites-list.json",
+      "endpoint": "GET /v1/me/favorites",
+      "http_status": 200,
+      "headers": {},
+      "meta_path": "meta",
+      "data_path": "data",
+      "total_scope": "exact",
+      "total": 3,
+      "count": 2,
+      "limit": 2,
+      "offset": 0,
+      "has_more": true,
+      "as_of": "2026-12-31T08:00:00.000Z",
+      "expected_ids": [
+        "demo-art-0001",
+        "demo-art-0002"
+      ],
+      "assertions": {
+        "has_more_formula": "offset + count < total == true",
+        "total_scope_requires_join_fix": true,
+        "orphan_rows_must_not_inflate_total": true
+      }
+    },
+    {
+      "file": "history-list.json",
+      "endpoint": "GET /v1/me/history",
+      "http_status": 200,
+      "headers": {},
+      "meta_path": "meta",
+      "data_path": "data",
+      "total_scope": "exact",
+      "total": 2,
+      "count": 2,
+      "limit": 50,
+      "offset": 0,
+      "has_more": false,
+      "as_of": "2026-12-31T08:00:00.000Z",
+      "expected_ids": [
+        "demo-art-0001",
+        "demo-art-0002"
+      ],
+      "assertions": {
+        "has_more_formula": "offset + count < total == false",
+        "total_scope_requires_join_fix": true
+      }
+    }
+  ],
+  "responses": [
+    {
+      "file": "article-detail.json",
+      "endpoint": "GET /v1/articles/{article_id}",
+      "http_status": 200,
+      "headers": {},
+      "data_path": "data",
+      "assertions": {
+        "article_id": "demo-art-0001",
+        "is_favorite": true,
+        "content_present": true,
+        "history_owner": "server_detail_get",
+        "client_must_not_extra_post_history": true
+      }
+    }
+  ],
+  "search": [
+    {
+      "file": "search-keyword-exact.json",
+      "endpoint": "GET /v1/search?q=项目申报&mode=keyword",
+      "http_status": 200,
+      "headers": {},
+      "data_path": "data",
+      "mode": "keyword",
+      "semantic_status": "not_requested",
+      "fallback_reason": "",
+      "fallback_message": "",
+      "truncated": false,
+      "semantic_candidates_truncated": false,
+      "total_scope": "exact",
+      "has_more": false,
+      "total": 1,
+      "count": 1,
+      "embedding_coverage": {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "missing": 0,
+        "retryable": 0,
+        "index_state": "ready",
+        "runtime_available": true
+      },
+      "assertions": {
+        "ui_must_not_claim_semantic": true,
+        "semantic_block_optional_for_keyword": true
+      }
+    },
+    {
+      "file": "search-keyword-truncated.json",
+      "endpoint": "GET /v1/search?q=项目申报&mode=keyword",
+      "http_status": 200,
+      "headers": {},
+      "data_path": "data",
+      "mode": "keyword",
+      "semantic_status": "not_requested",
+      "fallback_reason": "",
+      "fallback_message": "",
+      "truncated": true,
+      "semantic_candidates_truncated": false,
+      "total_scope": "lower_bound",
+      "has_more": true,
+      "total": 2000,
+      "count": 2,
+      "embedding_coverage": {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "missing": 65,
+        "retryable": 3,
+        "index_state": "updating",
+        "runtime_available": true
+      },
+      "assertions": {
+        "ui_must_show_results_incomplete": true,
+        "total_is_lower_bound_not_exact": true
+      }
+    },
+    {
+      "file": "search-semantic-truncated.json",
+      "endpoint": "GET /v1/search?q=项目申报&mode=semantic",
+      "http_status": 200,
+      "headers": {},
+      "data_path": "data",
+      "mode": "semantic",
+      "semantic_status": "ok",
+      "fallback_reason": "",
+      "fallback_message": "",
+      "truncated": true,
+      "semantic_candidates_truncated": true,
+      "total_scope": "lower_bound",
+      "has_more": true,
+      "total": 240,
+      "count": 2,
+      "embedding_coverage": {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "missing": 0,
+        "retryable": 0,
+        "index_state": "ready",
+        "runtime_available": true
+      },
+      "semantic": {
+        "reranked": true,
+        "candidates_truncated": true,
+        "keyword_truncated": false,
+        "keyword_complement_candidates": 0,
+        "keyword_complement_truncated": false
+      },
+      "retrieval_present": [
+        "semantic"
+      ],
+      "assertions": {
+        "semantic_candidates_truncated_is_separate_from_truncated": true,
+        "ui_must_show_semantic_candidates_incomplete": true
+      }
+    },
+    {
+      "file": "search-semantic-fallback.json",
+      "endpoint": "GET /v1/search?q=项目申报&mode=semantic",
+      "http_status": 200,
+      "headers": {},
+      "data_path": "data",
+      "mode": "keyword",
+      "semantic_status": "fallback",
+      "fallback_reason": "local_model_unavailable",
+      "fallback_message": "本地语义模型不可用，已使用关键词检索",
+      "truncated": false,
+      "semantic_candidates_truncated": false,
+      "total_scope": "exact",
+      "has_more": false,
+      "total": 1,
+      "count": 1,
+      "embedding_coverage": {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "missing": 1,
+        "retryable": 1,
+        "index_state": "updating",
+        "runtime_available": false
+      },
+      "semantic": {
+        "fallback_code": "local_model_unavailable",
+        "fallback_message": "本地语义模型不可用，已使用关键词检索"
+      },
+      "assertions": {
+        "ui_must_show_fallback_not_failure": true,
+        "fallback_reason_is_safe_enum": true,
+        "no_internal_exception_exposed": true
+      }
+    },
+    {
+      "file": "search-semantic-updating-complement.json",
+      "endpoint": "GET /v1/search?q=企业补贴申报&mode=semantic",
+      "http_status": 200,
+      "headers": {},
+      "data_path": "data",
+      "mode": "semantic",
+      "semantic_status": "ok",
+      "fallback_reason": "",
+      "fallback_message": "",
+      "truncated": false,
+      "semantic_candidates_truncated": false,
+      "total_scope": "exact",
+      "has_more": false,
+      "total": 2,
+      "count": 2,
+      "embedding_coverage": {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "missing": 1,
+        "retryable": 1,
+        "index_state": "updating",
+        "runtime_available": true
+      },
+      "semantic": {
+        "reranked": false,
+        "candidates_truncated": false,
+        "keyword_truncated": false,
+        "keyword_complement_candidates": 1,
+        "keyword_complement_truncated": false
+      },
+      "retrieval_present": [
+        "keyword_complement",
+        "semantic"
+      ],
+      "assertions": {
+        "ui_must_show_index_updating": true,
+        "complement_items_marked_as_keyword_complement": true,
+        "no_inline_backfill_during_search": true
+      }
+    },
+    {
+      "file": "search-hybrid-truncated.json",
+      "endpoint": "GET /v1/search?q=2026年度项目申报&mode=hybrid",
+      "http_status": 200,
+      "headers": {},
+      "data_path": "data",
+      "mode": "hybrid",
+      "semantic_status": "ok",
+      "fallback_reason": "",
+      "fallback_message": "",
+      "truncated": true,
+      "semantic_candidates_truncated": false,
+      "total_scope": "lower_bound",
+      "has_more": true,
+      "total": 100,
+      "count": 2,
+      "embedding_coverage": {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "missing": 0,
+        "retryable": 0,
+        "index_state": "ready",
+        "runtime_available": true
+      },
+      "semantic": {
+        "reranked": true,
+        "candidates_truncated": false,
+        "keyword_truncated": true
+      },
+      "retrieval_present": [
+        "keyword",
+        "semantic"
+      ],
+      "assertions": {
+        "keyword_truncation_must_be_distinguished_from_candidate_truncation": true,
+        "ui_must_show_results_incomplete": true
+      }
+    }
+  ],
+  "batch_delete": {
+    "endpoint": "POST /v1/me/favorites/batch-delete",
+    "max_batch": 100,
+    "request_content_type": "application/json",
+    "request_schema": {
+      "article_ids": "非空字符串数组，长度 1..100；服务端按首次出现顺序去重"
+    },
+    "fixtures": [
+      {
+        "file": "batch-delete-success.json",
+        "http_status": 200,
+        "headers": {},
+        "idempotent_replay": false,
+        "request_example": {
+          "article_ids": [
+            "demo-art-0001",
+            "demo-art-0002",
+            "not a valid id!!",
+            "demo-art-0001"
+          ]
+        },
+        "expected": {
+          "requested_count": 4,
+          "unique_count": 3,
+          "removed_count": 1,
+          "not_removed_count": 2,
+          "failed_count": 0,
+          "favorite_total": 4,
+          "meta_favorite_total": 4,
+          "meta_count": 3,
+          "result_statuses": [
+            "removed",
+            "already_absent",
+            "invalid"
+          ],
+          "removed_article_ids": [
+            "demo-art-0001"
+          ],
+          "not_removed_article_ids": [
+            "demo-art-0002",
+            "not a valid id!!"
+          ],
+          "invariants": [
+            "removed_count + not_removed_count == unique_count",
+            "unique_count == requested_count - duplicate_dropped(1)",
+            "sum(results[].removed_count) == removed_count",
+            "only results[].removed == true items may be removed from local list and counted as deleted",
+            "favorite_total is server truth after transaction; overwrite local total with it",
+            "already_absent and invalid do not reduce local total by client guesswork"
+          ]
+        }
+      },
+      {
+        "file": "batch-delete-replay.json",
+        "http_status": 200,
+        "headers": {
+          "Idempotent-Replayed": "true"
+        },
+        "idempotent_replay": true,
+        "replay_of": "batch-delete-success.json",
+        "request_example": {
+          "article_ids": [
+            "demo-art-0001",
+            "demo-art-0002",
+            "not a valid id!!",
+            "demo-art-0001"
+          ]
+        },
+        "expected": {
+          "requested_count": 4,
+          "unique_count": 3,
+          "removed_count": 1,
+          "not_removed_count": 2,
+          "failed_count": 0,
+          "favorite_total": 4,
+          "meta_favorite_total": 4,
+          "meta_count": 3,
+          "result_statuses": [
+            "removed",
+            "already_absent",
+            "invalid"
+          ],
+          "removed_article_ids": [
+            "demo-art-0001"
+          ],
+          "not_removed_article_ids": [
+            "demo-art-0002",
+            "not a valid id!!"
+          ],
+          "invariants": [
+            "same request key replay returns original counts verbatim",
+            "idempotent_replay == true"
+          ]
+        }
+      }
+    ],
+    "error_fixture": "batch-delete-error-503.json",
+    "error_semantics": {
+      "rollback": "整批回滚，不返回部分 results",
+      "client_action": "不先扣减本地总数；使用同一 Idempotency-Key 有界重试（遵循 Retry-After），或取消后刷新当前有效页对账",
+      "timeout_unknown": "超时表示结果未知，不得当成功或失败直接扣总数；复用同 key 重试或刷新对账"
+    },
+    "client_rules": [
+      "只对用户明确选择的当前页/集合执行；按 <=100 分块，每块独立 Idempotency-Key",
+      "收到 200 后只对 results[].removed === true 的项做本地移除；用 data.favorite_total 覆盖本地总数",
+      "already_absent 视为已不存在（从当前视图消解但不算本次删除）；invalid 逐项提示；failed 仅在 retryable=true 时提供逐项重试",
+      "HTTP 200 不等于全部成功：必须展示 removed_count 与 not_removed_count/逐项状态",
+      "服务端未部署 batch 端点（404/405）时，灰度回退逐条 DELETE，但必须过滤 removed===true 并刷新对账",
+      "响应缺少 results 字段不得崩溃，不猜测成功"
+    ]
+  },
+  "jobs": [
+    {
+      "file": "jobs-queued.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "queued",
+      "expected_view_state": "queued",
+      "expected_recovery": {
+        "state": "queued",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": null,
+      "expected_retry_after_seconds": null,
+      "assertions": {
+        "not_terminal": true,
+        "polling_allowed": true
+      }
+    },
+    {
+      "file": "jobs-running-progress.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "running",
+      "expected_view_state": "running",
+      "expected_recovery": {
+        "state": "active",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": null,
+      "expected_retry_after_seconds": null,
+      "assertions": {
+        "not_terminal": true,
+        "polling_allowed": true,
+        "progress_present": true,
+        "attempts_present": true
+      }
+    },
+    {
+      "file": "jobs-succeeded.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "succeeded",
+      "expected_view_state": "succeeded",
+      "expected_recovery": {
+        "state": "terminal",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": null,
+      "expected_retry_after_seconds": null,
+      "assertions": {
+        "terminal": true,
+        "polling_should_stop": true
+      }
+    },
+    {
+      "file": "jobs-succeeded-partial.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "succeeded",
+      "expected_view_state": "partial",
+      "expected_recovery": {
+        "state": "terminal",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": true,
+      "expected_degraded": false,
+      "expected_error_category": "partial_failure",
+      "expected_retry_after_seconds": null,
+      "assertions": {
+        "terminal": true,
+        "legacy_status_remains_succeeded": true,
+        "ui_must_show_partial_not_full_success": true
+      }
+    },
+    {
+      "file": "jobs-succeeded-degraded.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "succeeded",
+      "expected_view_state": "degraded",
+      "expected_recovery": {
+        "state": "terminal",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": true,
+      "expected_error_category": null,
+      "expected_retry_after_seconds": null,
+      "assertions": {
+        "terminal": true,
+        "legacy_status_remains_succeeded": true,
+        "ui_must_show_degraded_limited_functionality": true
+      }
+    },
+    {
+      "file": "jobs-paused-budget.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "queued",
+      "expected_view_state": "paused",
+      "expected_recovery": {
+        "state": "paused",
+        "paused": true,
+        "reason_code": "budget_limit",
+        "next_action": "wait",
+        "resume_available": true,
+        "auto_resume": true,
+        "auto_resume_enabled": true,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": "budget",
+      "expected_retry_after_seconds": 57,
+      "assertions": {
+        "derived_from": "queued+error_category=budget",
+        "legacy_status_remains_queued": true,
+        "paused_never_written_to_status": true,
+        "ui_must_show_pause_reason_and_next_action": true
+      }
+    },
+    {
+      "file": "jobs-paused-circuit.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "queued",
+      "expected_view_state": "paused",
+      "expected_recovery": {
+        "state": "paused",
+        "paused": true,
+        "reason_code": "llm_circuit_open",
+        "next_action": "manual_resume",
+        "resume_available": true,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 1,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": "circuit_open",
+      "expected_retry_after_seconds": 0,
+      "assertions": {
+        "derived_from": "queued+error_category=circuit_open",
+        "legacy_status_remains_queued": true,
+        "cooldown_expired": true,
+        "ui_must_not_show_fake_auto_countdown": true,
+        "ui_must_offer_manual_resume": true
+      }
+    },
+    {
+      "file": "jobs-failed.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "failed",
+      "expected_view_state": "failed",
+      "expected_recovery": {
+        "state": "terminal",
+        "paused": false,
+        "reason_code": "job_failed",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": "provider_timeout",
+      "expected_retry_after_seconds": null,
+      "assertions": {
+        "terminal": true,
+        "error_text_is_user_safe": true
+      }
+    },
+    {
+      "file": "jobs-cancelled.json",
+      "endpoint": "GET /v1/jobs/{id}",
+      "http_status": 200,
+      "headers": {},
+      "source_status": "cancelled",
+      "expected_view_state": "cancelled",
+      "expected_recovery": {
+        "state": "terminal",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": null,
+      "expected_retry_after_seconds": null,
+      "assertions": {
+        "terminal": true,
+        "reserved_for_future_explicit_server_cancel": true,
+        "client_stop_polling_never_produces_cancelled": true
+      }
+    },
+    {
+      "file": "jobs-submit-accepted.json",
+      "endpoint": "POST /v1/jobs",
+      "http_status": 202,
+      "headers": {
+        "Idempotency-Key": "synthetic-job-key-0001"
+      },
+      "source_status": "queued",
+      "expected_view_state": "queued",
+      "expected_recovery": {
+        "state": "queued",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": null,
+      "expected_retry_after_seconds": null,
+      "expected_idempotent_replay": false,
+      "assertions": {
+        "http_202_is_accepted_not_completed": true,
+        "poll_required": true
+      }
+    },
+    {
+      "file": "jobs-submit-replay.json",
+      "endpoint": "POST /v1/jobs",
+      "http_status": 202,
+      "headers": {
+        "Idempotency-Key": "synthetic-job-key-0001",
+        "Idempotent-Replayed": "true"
+      },
+      "source_status": "queued",
+      "expected_view_state": "queued",
+      "expected_recovery": {
+        "state": "queued",
+        "paused": false,
+        "reason_code": "",
+        "next_action": "none",
+        "resume_available": false,
+        "auto_resume": false,
+        "auto_resume_enabled": false,
+        "auto_resume_attempts": 0,
+        "auto_resume_max_attempts": 3,
+        "auto_resume_exhausted": false
+      },
+      "expected_partial": false,
+      "expected_degraded": false,
+      "expected_error_category": null,
+      "expected_retry_after_seconds": null,
+      "expected_idempotent_replay": true,
+      "assertions": {
+        "same_job_id_as": "jobs-submit-accepted.json",
+        "no_second_job_created": true,
+        "idempotent_replay_is_additive_optional": true
+      }
+    }
+  ],
+  "v1_to_v2_changes": [
+    "新增独立权威目录 wp9-contract-v2；旧 wp9-contract/ 冻结保留不改",
+    "错误响应同时保留顶层 {code,msg,data,details?} 并 additive 增加 error{code,status,message,details?,retryable,retry_after_seconds?,retry_after_at?}",
+    "分页 meta 冻结 total/count/limit/offset/has_more/total_scope(exact|lower_bound)；旧 search total_scope=candidate 仅作为 lower_bound 兼容别名",
+    "新增 batch-delete 成功/重放/错误 fixtures 与单事务整批回滚语义",
+    "job fixtures 增加 WP1 recovery 对象；paused 由 queued+error_category 派生，不写入旧 status；新增 partial/degraded/succeeded 明确 view_state 样例",
+    "搜索 fixtures 增加 WP1 embedding_coverage/semantic_status/fallback_reason/fallback_message/semantic_candidates_truncated/semantic 分项与 retrieval 标记",
+    "新增 article-detail 与历史单写 owner 说明（后端详情 GET 单写，POST /v1/me/history 仅兼容/显式回补）",
+    "jobs submit 响应增加幂等重放样例（idempotent_replay=true，同 job_id）与 409 idempotency_key_conflict 错误 fixture"
+  ]
+}
