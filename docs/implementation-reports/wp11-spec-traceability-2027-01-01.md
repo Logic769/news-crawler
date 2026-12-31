@@ -109,3 +109,8 @@
 - 供应链/SCA：`wp10-supply-chain-insight-report.md`、`wp10-supply-chain-client-report.md`、`wp10-sca-results.json`、`wp10-*-sbom.cdx.json`、`wp10-news-licenses.md`。
 
 **声明**：本矩阵只反映当前已有证据；未测/阻塞/未达项不得在对外汇报或发布说明中改写为通过；任何生产发布、灰度、保留期清理、CVE 升级、质量门槛豁免与 rerank 开关均需负责人按《wp11-final-acceptance-2027-01-01.md》第 9 节批准。
+
+## 补充更新（2027-01-01）：news lxml CVE 修复状态
+
+- news `lxml` HIGH `CVE-2026-41066` 已通过升级至 **6.1.0** 修复，news 运行约束 19 个包 OSV 复扫 **0 命中**；详见 `E:/news/docs/implementation-reports/wp10-lxml-cve-fix-report.md`。
+- 本补充仅更新 news lxml 修复状态；SPEC-08 及其它条目的评级与其他结论（如 Web 未修复 CVE、pillow MEDIUM 等）保持不变。

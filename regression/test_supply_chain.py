@@ -78,7 +78,7 @@ class SupplyChainCheckTest(unittest.TestCase):
             root = _copy_repo(Path(tmp))
             constraints = root / "docker" / "constraints.txt"
             text = constraints.read_text(encoding="utf-8")
-            constraints.write_text(text.replace("lxml==6.0.2\n", ""), encoding="utf-8")
+            constraints.write_text(text.replace("lxml==6.1.0\n", ""), encoding="utf-8")
             failures = self.csc.check_repo(root)
             self.assertTrue(any("lxml" in f and "not pinned" in f for f in failures))
             self.assertTrue(any("constraints_sha256" in f for f in failures))
@@ -87,7 +87,7 @@ class SupplyChainCheckTest(unittest.TestCase):
             root = _copy_repo(Path(tmp))
             pyproject = root / "pyproject.toml"
             pyproject.write_text(
-                pyproject.read_text(encoding="utf-8").replace("lxml>=4.9.1", "lxml>=99.0"),
+                pyproject.read_text(encoding="utf-8").replace("lxml>=6.1.0", "lxml>=99.0"),
                 encoding="utf-8",
             )
             failures = self.csc.check_repo(root)

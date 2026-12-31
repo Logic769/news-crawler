@@ -15,8 +15,8 @@
       "ecosystems": {
         "PyPI": 19
       },
-      "matched_entries": 2,
-      "unique_vuln_ids": 2
+      "matched_entries": 0,
+      "unique_vuln_ids": 0
     },
     "web_npm": {
       "query_count": 479,
@@ -54,25 +54,6 @@
       ],
       "url": "https://osv.dev/vulnerability/GHSA-ghv9-86vm-4v8m",
       "published": "2026-12-01T02:58:48Z"
-    },
-    {
-      "target": "news_runtime",
-      "package": "lxml",
-      "version": "6.0.2",
-      "ecosystem": "PyPI",
-      "source": "news:docker/constraints.txt",
-      "id": "GHSA-vfmq-68hx-4jfw",
-      "aliases": [
-        "CVE-2026-41066",
-        "PYSEC-2026-87"
-      ],
-      "severity": "HIGH",
-      "summary": "lxml: Default configuration of iterparse() and ETCompatXMLParser() allows XXE to local files",
-      "fixed_versions": [
-        "6.1.0"
-      ],
-      "url": "https://osv.dev/vulnerability/GHSA-vfmq-68hx-4jfw",
-      "published": "2026-04-21T20:38:44Z"
     },
     {
       "target": "web_npm",
@@ -381,45 +362,22 @@
       ],
       "url": "https://osv.dev/vulnerability/GHSA-w4g8-mp59-hhc3",
       "published": "2026-12-31T00:30:44Z"
-    },
-    {
-      "target": "news_runtime",
-      "package": "lxml",
-      "version": "6.0.2",
-      "ecosystem": "PyPI",
-      "source": "news:docker/constraints.txt",
-      "id": "PYSEC-2026-87",
-      "aliases": [
-        "CVE-2026-41066",
-        "GHSA-vfmq-68hx-4jfw"
-      ],
-      "severity": "UNKNOWN",
-      "summary": "",
-      "fixed_versions": [
-        "6.1.0"
-      ],
-      "url": "https://osv.dev/vulnerability/PYSEC-2026-87",
-      "published": "2026-04-24T17:16:20.933Z"
     }
   ],
   "summary": {
-    "total_entries": 20,
-    "unique_vuln_ids": 20,
+    "total_entries": 18,
+    "unique_vuln_ids": 18,
     "by_severity": {
       "CRITICAL": 1,
-      "HIGH": 6,
+      "HIGH": 5,
       "MEDIUM": 11,
-      "LOW": 1,
-      "UNKNOWN": 1
+      "LOW": 1
     },
     "by_target_severity": {
       "insight_runtime": {
         "MEDIUM": 1
       },
-      "news_runtime": {
-        "HIGH": 1,
-        "UNKNOWN": 1
-      },
+      "news_runtime": {},
       "web_npm": {
         "CRITICAL": 1,
         "HIGH": 5,
@@ -430,11 +388,10 @@
     },
     "by_ecosystem": {
       "npm": 17,
-      "PyPI": 3
+      "PyPI": 1
     },
     "affected_packages": [
       "insight_runtime:pillow==13.0.0",
-      "news_runtime:lxml==6.0.2",
       "web_npm:axios==1.21.1",
       "web_npm:cross-spawn==7.0.6",
       "web_npm:domutils==3.2.2",
@@ -443,5 +400,15 @@
       "web_npm:js-yaml==4.3.2",
       "web_npm:minimatch==10.2.6"
     ]
-  }
+  },
+  "rescans": [
+    {
+      "target": "news_runtime",
+      "scanned_at": "2026-12-31T20:40:17Z",
+      "reason": "lxml 6.0.2 -> 6.1.0 (CVE-2026-41066 / GHSA-vfmq-68hx-4jfw / PYSEC-2026-87 fix) rescan",
+      "previous_findings": 2,
+      "current_findings": 0,
+      "scanner": "OSV.dev API v1 querybatch"
+    }
+  ]
 }

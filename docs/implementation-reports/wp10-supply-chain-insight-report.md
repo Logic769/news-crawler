@@ -154,3 +154,9 @@
 - news：`scripts/check_supply_chain.py`、`regression/test_supply_chain.py`、`.github/workflows/deploy-test.yml`、`docs/implementation-reports/wp10-news-sbom.cdx.json`、`wp10-news-licenses.md`、`wp10-sca-results.json`、`wp10-insight-sbom.cdx.json`。
 - 本地证据（未提交）：`E:/news/.local/wp10/supply/`（`pytest-full.log`、`ruff.log`、`mypy.log`、`yaml_lint.log`、`docker-pip-install.log`、`cli-verify-real.log`、`cli-verify-empty.log`、`model_files_computed.json`、`hf_license_evidence.json`、`pypi_meta.json`、`news_pypi_meta.json`、`osv_vuln_detail_cache.json`、`sca-osv.json`、`real_cache_verify.json`、`generate_sbom.py`、`generate_news_sbom.py`、`run_osv.py`、`build_manifest.py`、`py_rust_stemmers-LICENSE.txt`）。
 - 回滚：撤销本轮修改/新增文件即可；无生产配置、无运行时数据、无生产镜像标签变更。
+
+## 补充更新（2027-01-01）：news lxml CVE 修复状态
+
+- news `lxml` HIGH `CVE-2026-41066`（`GHSA-vfmq-68hx-4jfw` / `PYSEC-2026-87`）已通过升级至 **6.1.0** 修复：`pyproject.toml`、`docker/constraints.txt`、`uv.lock`、news SBOM/许可证清单与 `wp10-sca-results.json` 已同步更新。
+- news 运行约束 19 个包 OSV 复扫 **0 命中**；`wp10-sca-results.json` 中 `news_runtime` 命中数为 0，并保留原其它 target 结果与 `rescans` 记录。
+- 详见：`E:/news/docs/implementation-reports/wp10-lxml-cve-fix-report.md`。本更新仅说明该 CVE 修复状态，不改写本报告其它结论与历史扫描口径。

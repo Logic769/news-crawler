@@ -268,3 +268,9 @@
 ---
 
 **声明**：本报告只汇总证据，不替代负责人签核、甲方验收或生产变更授权；对未运行、仅模拟、仅单测或仅隔离验证的项目未写作通过。
+
+## 补充更新（2027-01-01）：news lxml CVE 修复状态
+
+- news `lxml` HIGH `CVE-2026-41066` 已通过升级至 **6.1.0** 修复（`pyproject.toml`、`docker/constraints.txt`、`uv.lock` 与 SBOM/许可证/SCA 已同步；离线回归 691 tests OK skipped=1、冒烟、ruff/mypy、供应链门禁通过）。
+- news 运行约束 19 个包 OSV 复扫 **0 命中**；此前“lxml HIGH 未升级”的表述已由本更新覆盖，Web/pillow 等其它未修复项及本报告其它结论保持不变。
+- 详见：`E:/news/docs/implementation-reports/wp10-lxml-cve-fix-report.md`。

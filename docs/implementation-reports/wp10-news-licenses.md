@@ -1,7 +1,7 @@
 # news-crawler 运行依赖许可证清单（linux/amd64 镜像）
 
-- 生成时间（UTC）：2026-12-31T18:35:14Z
-- 依赖来源：docker/constraints.txt（SHA-256 66fdc641abdee0a3dd00924fb31665b308551663b4fa987019683978090a8949，19 个包，版本与 uv.lock 对齐）。
+- 生成时间（UTC）：2026-12-31T20:41:29Z
+- 依赖来源：docker/constraints.txt（SHA-256 f26b3d8ab244b82862523ba9f710335eeac79723fbfd40be8ef4d29801f1db1a，19 个包，版本与 uv.lock 对齐）。
 - SBOM：docs/implementation-reports/wp10-news-sbom.cdx.json。
 - 许可证来源：PyPI JSON info.license_expression → info.license → Trove classifier；仅元数据证据，不是法律意见。
 - 未覆盖：Playwright Chromium 浏览器二进制（构建期由 playwright install 下载，未固定哈希）；系统层 Debian 包；dev/test 依赖。
@@ -28,7 +28,7 @@
 | greenlet | 3.5.5 | MIT AND PSF-2.0 | pypi:license_expression | 12e2ee66c2aba861 |
 | h11 | 0.16.0 | MIT | pypi:license | 63cf8bbe7522de3b |
 | idna | 3.20 | BSD-3-Clause | pypi:license_expression | ab7ae71229745533 |
-| lxml | 6.0.2 | BSD-3-Clause | pypi:license | 6f91fd2b2ea15a68 |
+| lxml | 6.1.0 | BSD-3-Clause | pypi:license | 264c605ab9c0e4aa |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | pypi:license_expression | 2cbd737377e710ee |
 | playwright | 1.62.0 | Apache-2.0 | pypi:license_expression | e5614fa89355d708 |
 | pydantic | 2.14.2 | MIT | pypi:license_expression | 7efbf7507b937931 |
@@ -40,7 +40,7 @@
 | typing-inspection | 0.4.4 | MIT | pypi:license_expression | 65b8397ba37ccbce |
 | uvicorn | 0.54.0 | BSD-3-Clause | pypi:license_expression | 505bdb0f318731d4 |
 
-## 已知漏洞（OSV，2027-01-01）
+## 已知漏洞（OSV，2026-12-31T20:41:29Z 复扫）
 
-- lxml 6.0.2：CVE-2026-41066 / GHSA-vfmq-68hx-4jfw（HIGH，iterparse/ETCompatXMLParser 默认配置 XXE 读本地文件），修复版本 6.1.0；建议升级并回归 GNE 抽取测试。
+- lxml 6.1.0：原 6.0.2 的 CVE-2026-41066 / GHSA-vfmq-68hx-4jfw / PYSEC-2026-87（HIGH，iterparse()/ETCompatXMLParser() 默认配置 XXE 读本地文件）已在 6.1.0 修复；news 约束 19 包 OSV 复扫无命中。
 - 其余约束包未在 OSV 命中。

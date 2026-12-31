@@ -15,7 +15,7 @@ authors = [
 keywords = ["python", "webcrawler", "webspider"]
 requires-python = ">=3.10"
 dependencies = [
-    "lxml>=4.9.1",
+    "lxml>=6.1.0",
     "pyyaml>=5.4.1",
     "tzdata>=2024.1; sys_platform == 'win32'",
 ]
