@@ -8,7 +8,7 @@
 
 ## 1. 设备与约束核验
 
-- AVD：xmsb（`C:\Users\<redacted>\.android\avd\xmsb.avd`，android-35 google_apis x86_64，pixel_5 profile）。
+- AVD：xmsb（`%USERPROFILE%\.android\avd\xmsb.avd`，android-35 google_apis x86_64，pixel_5 profile）。
 - 启动命令（显式 -avd xmsb -port 5556）：
   `emulator.exe -avd xmsb -port 5556 -no-snapshot-load -no-snapshot-save -no-boot-anim -no-audio -no-window`
 - 启动后只读核验：`adb -s <xmsb-serial> emu avd name` → `xmsb OK`；`getprop ro.boot.qemu.avd_name` → `xmsb`；`sys.boot_completed` → `1`；model `sdk_gphone64_x86_64`；Android 15 / API 35；x86_64；1080×2340 @440 dpi；boot completed in 28,755 ms。完整输出：`E:\news\.local\wp11-android-avd\device-info.txt`。
