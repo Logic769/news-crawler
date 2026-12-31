@@ -100,8 +100,8 @@ Android CI 详情（run 53030275127）：
 
 ## 5. 残余与后续建议
 
-1. 本报告 `E:\news\docs\implementation-reports\wp11-release-commit-ci-report.md` 与脱敏后的 `wp11-android-avd-report.md` 已作为 news 的 docs 补充提交推送（不在 `60243ef` 中），提交信息 `docs: add WP11 release commit/CI report and redact AVD report local path`。AVD 报告仅将本机用户目录替换为 `%USERPROFILE%`，其余内容未改。
-2. news 在补充 docs 提交后仍有 3481 个排除的 untracked 文件（见 2.1）；其中 2 份含本机路径的文本报告、`HANDOFF.md`、2 个隧道/演示脚本若需入库，需先脱敏本机用户路径、主机地址与安全选项后再单独提交。
+1. 本报告 `E:\news\docs\implementation-reports\wp11-release-commit-ci-report.md` 与脱敏后的 `wp11-android-avd-report.md` 已作为 news 的 docs 补充提交推送（不在 `60243ef` 中），提交信息 `docs: add WP11 release commit/CI report and redact AVD report local path`。AVD 报告仅将本机用户目录替换为 `%USERPROFILE%`，其余内容未改。补充说明：首次 docs 补充提交 `904ce5a` 中脱敏正则未命中，AVD 报告在该提交内仍含本机用户目录路径；随后提交 `1c9861c` 已将该路径替换为 `%USERPROFILE%`（仅 1 行变更）。遵守不 force push / 不改写已推送历史的约束，未 amend/重写 `904ce5a`；最新 HEAD `1c9861c` 及后续提交的文件内容均不含该路径。
+2. news 在补充 docs 提交后仍有 3482 个排除的 untracked 文件（见 2.1）；其中 2 份含本机路径的文本报告、`HANDOFF.md`、2 个隧道/演示脚本若需入库，需先脱敏本机用户路径、主机地址与安全选项后再单独提交。
 3. insight-web 剩余 200 个 e2e evidence/artifacts 文件未提交；建议后续补充 `.gitignore` 规则并清理本地产物。
 4. news / news-insight / insight-web 本次推送未触发 CI（分支过滤）；android 已通过。未做生产部署或任何生产环境变更。
 5. 失败 job：无；未读取或输出 CI 日志中的敏感信息。
