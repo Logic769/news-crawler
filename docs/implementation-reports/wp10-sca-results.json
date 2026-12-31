@@ -409,6 +409,119 @@
       "previous_findings": 2,
       "current_findings": 0,
       "scanner": "OSV.dev API v1 querybatch"
+    },
+    {
+      "target": "web_npm",
+      "scanned_at": "2026-12-31T21:25:11.884Z",
+      "reason": "WP10 Web CVE 修复后复核：升级 axios/cross-spawn/js-yaml/glob/minimatch 等并为 postcss-html→htmlparser2 的 domutils 添加 overrides 4.1.2；剩余 echarts 5.6.0（GHSA-fgmj-fm8m-jvvx，修复需 6.1.0 大版本，未使用受影响 Lines 系列）",
+      "previous_findings": 17,
+      "current_findings": 1,
+      "resolved_findings": 16,
+      "remaining_vuln_ids": [
+        "GHSA-fgmj-fm8m-jvvx"
+      ],
+      "scanner": "OSV.dev API v1 querybatch",
+      "sbom": "wp10-web-sbom-after.cdx.json"
     }
-  ]
+  ],
+  "web_after": {
+    "scanned_at": "2026-12-31T21:25:11.884Z",
+    "reason": "WP10 Web CVE 修复后复核：非破坏性 npm audit fix（axios/cross-spawn/js-yaml/glob/minimatch/glob/eslint/typescript-eslint 等）与 package.json overrides 将 htmlparser2 的 domutils 固定到 4.1.2",
+    "scanner": "OSV.dev API v1 (querybatch + vulns detail)",
+    "sbom": "wp10-web-sbom-after.cdx.json",
+    "query_count": 481,
+    "ecosystems": {
+      "npm": 481
+    },
+    "matched_entries": 1,
+    "unique_vuln_ids": 1,
+    "findings": [
+      {
+        "target": "web_npm",
+        "package": "echarts",
+        "version": "5.6.0",
+        "ecosystem": "npm",
+        "source": "web:wp10-web-sbom-after.cdx.json",
+        "id": "GHSA-fgmj-fm8m-jvvx",
+        "aliases": [
+          "CVE-2026-45249"
+        ],
+        "severity": "MEDIUM",
+        "summary": "Apache ECharts has a cross-site scripting (XSS) vulnerability",
+        "fixed_versions": [
+          "6.1.0"
+        ],
+        "url": "https://osv.dev/vulnerability/GHSA-fgmj-fm8m-jvvx",
+        "published": "2026-05-26T13:30:40Z"
+      }
+    ],
+    "summary": {
+      "total_entries": 1,
+      "unique_vuln_ids": 1,
+      "by_severity": {
+        "MEDIUM": 1
+      },
+      "affected_packages": [
+        "web_npm:echarts==5.6.0"
+      ]
+    },
+    "fixed_vuln_ids": [
+      "GHSA-26pv-57r2-4g6r",
+      "GHSA-2xrw-5p2q-h55j",
+      "GHSA-42h4-gpjh-8xhf",
+      "GHSA-5pwf-qwq7-cwxj",
+      "GHSA-67qx-9g9r-35qr",
+      "GHSA-c859-jr93-m5j4",
+      "GHSA-f3vc-4w2g-4762",
+      "GHSA-g3hv-75wg-m249",
+      "GHSA-ghv9-86vm-4v8m",
+      "GHSA-m6qr-m48x-3xhh",
+      "GHSA-ph72-6qx5-m2gq",
+      "GHSA-pvqx-4ghw-x6gp",
+      "GHSA-qx47-vpjg-465w",
+      "GHSA-qxr8-q827-836c",
+      "GHSA-w3gc-668g-rf8f",
+      "GHSA-w4g8-mp59-hhc3"
+    ],
+    "remaining_vuln_ids": [
+      "GHSA-fgmj-fm8m-jvvx"
+    ],
+    "resolved_findings": 16,
+    "remaining_findings": 1,
+    "npm_audit": {
+      "registry": "https://registry.npmjs.org",
+      "before": {
+        "total": 21,
+        "critical": 1,
+        "high": 6,
+        "moderate": 14,
+        "low": 0,
+        "info": 0
+      },
+      "after": {
+        "total": 1,
+        "critical": 0,
+        "high": 0,
+        "moderate": 1,
+        "low": 0,
+        "info": 0
+      },
+      "prod_before": {
+        "total": 2,
+        "critical": 0,
+        "high": 0,
+        "moderate": 2,
+        "low": 0,
+        "info": 0
+      },
+      "prod_after": {
+        "total": 1,
+        "critical": 0,
+        "high": 0,
+        "moderate": 1,
+        "low": 0,
+        "info": 0
+      }
+    }
+  }
 }

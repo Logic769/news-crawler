@@ -114,3 +114,9 @@
 
 - news `lxml` HIGH `CVE-2026-41066` 已通过升级至 **6.1.0** 修复，news 运行约束 19 个包 OSV 复扫 **0 命中**；详见 `E:/news/docs/implementation-reports/wp10-lxml-cve-fix-report.md`。
 - 本补充仅更新 news lxml 修复状态；SPEC-08 及其它条目的评级与其他结论（如 Web 未修复 CVE、pillow MEDIUM 等）保持不变。
+
+## 补充更新（2027-01-01）：Web 依赖 CVE 修复状态
+
+- Web 依赖 CVE 已通过升级/最小 `overrides`（`htmlparser2 → domutils 4.1.2`）从 OSV **17 项降至 1 项 MEDIUM**（`npm audit` 21 → 1；16/17 项已修复：`axios` 1.23.0、`cross-spawn` 7.1.2、`js-yaml` 4.3.3、`glob` 15.0.20、`minimatch` 11.0.31 等）。
+- 剩余 `echarts 5.6.0`（`GHSA-fgmj-fm8m-jvvx` / CVE-2026-45249）修复需 6.1.0 大版本，无法安全大版本升级，未升级；当前代码仅使用 `LineChart/PieChart/GaugeChart`，不可达受影响的 `Lines` 系列，风险保留并建议后续单独立项评估。
+- 全量门禁通过：Vitest 41 files / 612 passed、E2E 115 passed、typecheck/只读 ESLint/Stylelint/build/契约校验 exit 0。详见 `E:/news/docs/implementation-reports/wp10-web-cve-fix-report.md`、`wp10-web-sbom-after.cdx.json`/`wp10-web-sbom-after.md` 与 `wp10-sca-results.json` 的 `web_after`。本补充仅更新 Web 依赖 CVE 状态，不改写 SPEC 条目评级与其他结论（`pillow` MEDIUM 等仍未修复）。
