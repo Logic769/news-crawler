@@ -884,13 +884,25 @@ def _set_response_timeout(response: Any, seconds: float) -> None:
         return
 
 
-def _read_bounded(response: Any, max_bytes: int, deadline: float) -> bytes:
+def _read_bounded(
+    response: Any,
+    max_bytes: int,
+    deadline: float,
+    deadline_state: dict[str, Any] | None = None,
+) -> bytes:
     """Read a response body incrementally; raise TimeoutError at the deadline."""
     chunks: list[bytes] = []
     total = 0
     reader = getattr(response, "read1", None)
     if reader is None:
         reader = response.read
+
+    def _expired() -> bool:
+        return bool(
+            (deadline_state and deadline_state.get("expired"))
+            or float(_MONOTONIC()) >= deadline
+        )
+
     while total < max_bytes:
         remaining = deadline - float(_MONOTONIC())
         if remaining <= 0:
@@ -898,9 +910,16 @@ def _read_bounded(response: Any, max_bytes: int, deadline: float) -> bytes:
         _set_response_timeout(response, remaining)
         chunk = reader(min(65536, max_bytes - total))
         if not chunk:
+            # The watchdog shuts the socket down on expiry; on Linux read1() then
+            # returns b'' (clean EOF) instead of raising. Treat that as timeout,
+            # never as a complete (possibly truncated) response.
+            if _expired():
+                raise TimeoutError("response total timeout budget exceeded")
             break
         chunks.append(chunk)
         total += len(chunk)
+        if _expired():
+            raise TimeoutError("response total timeout budget exceeded")
     return b"".join(chunks)
 
 
@@ -942,9 +961,13 @@ def _post_batch(
         with opener.open(request, timeout=max(0.001, remaining)) as response:
             if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
                 raise TimeoutError("request total timeout budget exceeded")
-            raw = _read_bounded(response, 4_000_000, request_deadline).decode(
+            raw = _read_bounded(
+                response, 4_000_000, request_deadline, deadline_state
+            ).decode(
                 "utf-8", "replace"
             )
+            if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
+                raise TimeoutError("request total timeout budget exceeded")
             headers = {
                 str(key).lower(): str(value)
                 for key, value in (response.headers or {}).items()
@@ -957,7 +980,7 @@ def _post_batch(
             }
     except urllib.error.HTTPError as exc:
         try:
-            raw = _read_bounded(exc, 4_000_000, request_deadline).decode(
+            raw = _read_bounded(exc, 4_000_000, request_deadline, deadline_state).decode(
                 "utf-8", "replace"
             )
         except Exception:
@@ -1027,9 +1050,13 @@ def _probe_capabilities(
             if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
                 raise TimeoutError("capabilities total timeout budget exceeded")
             status = int(response.status)
-            raw = _read_bounded(response, 1_000_000, request_deadline).decode(
+            raw = _read_bounded(
+                response, 1_000_000, request_deadline, deadline_state
+            ).decode(
                 "utf-8", "replace"
             )
+            if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
+                raise TimeoutError("capabilities total timeout budget exceeded")
     except urllib.error.HTTPError as exc:
         status = int(exc.code)
         try:
