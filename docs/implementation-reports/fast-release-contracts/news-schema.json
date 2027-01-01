@@ -1,0 +1,2248 @@
+{
+  "meta": {
+    "encoding": "UTF-8",
+    "foreign_keys": 0,
+    "journal_mode": "wal",
+    "page_size": 4096,
+    "repo": "news",
+    "schema_version_constant": 14,
+    "user_version": 14
+  },
+  "objects": [
+    {
+      "name": "idx_article_archives_article",
+      "sql": "CREATE INDEX idx_article_archives_article\n    ON article_archives(article_id, created_at DESC)",
+      "tbl_name": "article_archives",
+      "type": "index"
+    },
+    {
+      "name": "idx_article_archives_created",
+      "sql": "CREATE INDEX idx_article_archives_created\n    ON article_archives(created_at)",
+      "tbl_name": "article_archives",
+      "type": "index"
+    },
+    {
+      "name": "idx_article_outbox_active",
+      "sql": "CREATE UNIQUE INDEX idx_article_outbox_active ON article_outbox(namespace, article_id, content_hash, hash_version) WHERE status IN ('pending', 'inflight')",
+      "tbl_name": "article_outbox",
+      "type": "index"
+    },
+    {
+      "name": "idx_article_outbox_article",
+      "sql": "CREATE INDEX idx_article_outbox_article ON article_outbox(namespace, article_id, seq)",
+      "tbl_name": "article_outbox",
+      "type": "index"
+    },
+    {
+      "name": "idx_article_outbox_dead",
+      "sql": "CREATE INDEX idx_article_outbox_dead ON article_outbox(status, dead_at, seq)",
+      "tbl_name": "article_outbox",
+      "type": "index"
+    },
+    {
+      "name": "idx_article_outbox_pending",
+      "sql": "CREATE INDEX idx_article_outbox_pending ON article_outbox(status, next_attempt_at, seq)",
+      "tbl_name": "article_outbox",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_analysis_hash",
+      "sql": "CREATE INDEX idx_articles_analysis_hash ON articles(analysis_hash)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_article_id",
+      "sql": "CREATE UNIQUE INDEX idx_articles_article_id ON articles(article_id)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_content_hash_gap",
+      "sql": "CREATE INDEX idx_articles_content_hash_gap ON articles(content_hash) WHERE content_hash IS NULL AND content IS NOT NULL AND content <> ''",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_deadline",
+      "sql": "CREATE INDEX idx_articles_deadline ON articles(deadline)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_publish_time",
+      "sql": "CREATE INDEX idx_articles_publish_time\n    ON articles(publish_time)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_publish_time_utc",
+      "sql": "CREATE INDEX idx_articles_publish_time_utc ON articles(publish_time_utc)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_source",
+      "sql": "CREATE INDEX idx_articles_source\n    ON articles(source)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_source_content_hash",
+      "sql": "CREATE INDEX idx_articles_source_content_hash ON articles(source, content_hash)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_source_cover",
+      "sql": "CREATE INDEX idx_articles_source_cover ON articles(source, publish_time DESC, updated_at DESC, timezone, status)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_source_legacy_utc_status",
+      "sql": "CREATE INDEX idx_articles_source_legacy_utc_status ON articles(source, publish_time, status, publish_time_utc) WHERE COALESCE(publish_time_utc, '') = ''",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_source_utc_status",
+      "sql": "CREATE INDEX idx_articles_source_utc_status ON articles(source, publish_time_utc, status) WHERE publish_time_utc IS NOT NULL",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_status",
+      "sql": "CREATE INDEX idx_articles_status\n    ON articles(status)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_status_deadline",
+      "sql": "CREATE INDEX idx_articles_status_deadline ON articles(status, (NULLIF(deadline, '') IS NULL), deadline DESC, source, url)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_status_deadline_asc",
+      "sql": "CREATE INDEX idx_articles_status_deadline_asc ON articles(status, (NULLIF(deadline, '') IS NULL), deadline ASC, source, url)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_status_published",
+      "sql": "CREATE INDEX idx_articles_status_published ON articles(status, publish_time DESC, source, url)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_status_updated",
+      "sql": "CREATE INDEX idx_articles_status_updated ON articles(status, updated_at DESC, source, url)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_status_utc",
+      "sql": "CREATE INDEX idx_articles_status_utc ON articles(status, publish_time_utc) WHERE publish_time_utc IS NOT NULL",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_status_utc_legacy",
+      "sql": "CREATE INDEX idx_articles_status_utc_legacy ON articles(status, publish_time, publish_time_utc) WHERE COALESCE(publish_time_utc, '') = ''",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_articles_updated_keyset",
+      "sql": "CREATE INDEX idx_articles_updated_keyset ON articles(status, updated_at, article_id)",
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "idx_crawl_jobs_created_at",
+      "sql": "CREATE INDEX idx_crawl_jobs_created_at\n    ON crawl_jobs(created_at)",
+      "tbl_name": "crawl_jobs",
+      "type": "index"
+    },
+    {
+      "name": "idx_crawl_jobs_dedupe",
+      "sql": "CREATE INDEX idx_crawl_jobs_dedupe\n    ON crawl_jobs(type, payload, status)",
+      "tbl_name": "crawl_jobs",
+      "type": "index"
+    },
+    {
+      "name": "idx_crawl_jobs_status",
+      "sql": "CREATE INDEX idx_crawl_jobs_status\n    ON crawl_jobs(status)",
+      "tbl_name": "crawl_jobs",
+      "type": "index"
+    },
+    {
+      "name": "idx_crawl_run_sources_source",
+      "sql": "CREATE INDEX idx_crawl_run_sources_source ON crawl_run_sources(source, finished_at)",
+      "tbl_name": "crawl_run_sources",
+      "type": "index"
+    },
+    {
+      "name": "idx_crawl_runs_started",
+      "sql": "CREATE INDEX idx_crawl_runs_started ON crawl_runs(started_at)",
+      "tbl_name": "crawl_runs",
+      "type": "index"
+    },
+    {
+      "name": "idx_crawl_runs_status",
+      "sql": "CREATE INDEX idx_crawl_runs_status ON crawl_runs(status, started_at)",
+      "tbl_name": "crawl_runs",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_article_archives_1",
+      "sql": null,
+      "tbl_name": "article_archives",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_article_outbox_1",
+      "sql": null,
+      "tbl_name": "article_outbox",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_articles_1",
+      "sql": null,
+      "tbl_name": "articles",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_crawl_jobs_1",
+      "sql": null,
+      "tbl_name": "crawl_jobs",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_crawl_run_sources_1",
+      "sql": null,
+      "tbl_name": "crawl_run_sources",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_crawl_runs_1",
+      "sql": null,
+      "tbl_name": "crawl_runs",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_crawl_source_state_1",
+      "sql": null,
+      "tbl_name": "crawl_source_state",
+      "type": "index"
+    },
+    {
+      "name": "sqlite_autoindex_scheduler_state_1",
+      "sql": null,
+      "tbl_name": "scheduler_state",
+      "type": "index"
+    },
+    {
+      "name": "article_archives",
+      "sql": "CREATE TABLE article_archives (\n    id           INTEGER PRIMARY KEY AUTOINCREMENT,\n    article_id   TEXT NOT NULL,\n    source       TEXT NOT NULL,\n    url          TEXT NOT NULL,\n    kind         TEXT NOT NULL,\n    path         TEXT NOT NULL UNIQUE,\n    sha256       TEXT NOT NULL,\n    size_bytes   INTEGER NOT NULL,\n    content_type TEXT NOT NULL DEFAULT '',\n    created_at   TEXT NOT NULL\n)",
+      "tbl_name": "article_archives",
+      "type": "table"
+    },
+    {
+      "name": "article_outbox",
+      "sql": "CREATE TABLE article_outbox (\n    seq               INTEGER PRIMARY KEY AUTOINCREMENT,\n    event_id          TEXT NOT NULL UNIQUE,\n    namespace         TEXT NOT NULL DEFAULT 'news',\n    run_id            TEXT,\n    origin            TEXT NOT NULL DEFAULT 'crawl',\n    article_id        TEXT NOT NULL,\n    source            TEXT NOT NULL,\n    content_hash      TEXT NOT NULL,\n    hash_version      TEXT NOT NULL,\n    body_content_hash TEXT,\n    input_parts_json  TEXT NOT NULL DEFAULT '{}',\n    article_updated_at TEXT NOT NULL,\n    change_kind       TEXT NOT NULL,\n    payload_version   INTEGER NOT NULL DEFAULT 1,\n    status            TEXT NOT NULL DEFAULT 'pending',\n    attempts          INTEGER NOT NULL DEFAULT 0,\n    next_attempt_at   TEXT,\n    lease_owner       TEXT,\n    lease_until       TEXT,\n    last_error_code   TEXT,\n    last_error_summary TEXT,\n    first_attempt_at  TEXT,\n    last_error_kind   TEXT,\n    last_http_status  INTEGER,\n    payload_bytes     INTEGER,\n    dead_at           TEXT,\n    replay_count      INTEGER NOT NULL DEFAULT 0,\n    last_replay_at    TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL,\n    delivered_at      TEXT\n)",
+      "tbl_name": "article_outbox",
+      "type": "table"
+    },
+    {
+      "name": "articles",
+      "sql": "CREATE TABLE articles (\n    article_id   TEXT,\n    source       TEXT NOT NULL,\n    url          TEXT NOT NULL,\n    list_title   TEXT,\n    title        TEXT,\n    publish_time TEXT,\n    -- 真实时刻（UTC，YYYY-MM-DD HH:MM:SS）：混时区站点按墙钟比较会错位，\n    -- 统一存 UTC 供时间过滤；publish_time 仍是站点本地墙钟，供展示与排序。\n    publish_time_utc TEXT,\n    -- 发布时间来源与原始文本：xpath/labeled_text/meta/text/video_meta/detail/list，便于排查站点改版。\n    publish_time_source TEXT,\n    publish_time_raw TEXT,\n    -- 列表页给出的日期，用于与详情日期交叉校验。\n    list_publish_time TEXT,\n    -- 标题来源：article_title_xpath / gne_default。\n    title_source TEXT,\n    -- 项目申报列表特化：截止时间与申报状态（news 站点为 NULL）。\n    -- deadline 存站点本地墙钟，deadline_raw 存列表原文。\n    deadline     TEXT,\n    deadline_raw TEXT,\n    project_status TEXT,\n    timezone     TEXT,\n    author       TEXT,\n    content      TEXT,\n    content_length INTEGER,\n    -- 正文内容指纹（sha256，忽略空白差异），用于同站点多 URL 指向同一内容时去重。\n    content_hash TEXT,\n    -- v13：跨服务分析输入指纹（news-analysis-input-v1），与上面去重用的\n    -- content_hash 语义分离；历史行迁移时保持 NULL，由新写入/补偿回填。\n    analysis_hash TEXT,\n    analysis_hash_version TEXT,\n    last_run_id  TEXT,\n    raw_content  TEXT,\n    -- 清洗后的正文 HTML（白名单标签/属性），供前端富文本渲染；历史行补列后为 NULL。\n    body_html    TEXT,\n    images       TEXT,\n    status       TEXT NOT NULL,\n    error        TEXT,\n    first_seen_at TEXT,\n    updated_at   TEXT,\n    PRIMARY KEY (source, url)\n)",
+      "tbl_name": "articles",
+      "type": "table"
+    },
+    {
+      "name": "crawl_jobs",
+      "sql": "CREATE TABLE crawl_jobs (\n    id          TEXT PRIMARY KEY,\n    type        TEXT NOT NULL,\n    status      TEXT NOT NULL,\n    payload     TEXT NOT NULL,\n    result      TEXT,\n    error       TEXT,\n    created_at  TEXT NOT NULL,\n    started_at  TEXT,\n    finished_at TEXT\n)",
+      "tbl_name": "crawl_jobs",
+      "type": "table"
+    },
+    {
+      "name": "crawl_run_sources",
+      "sql": "CREATE TABLE crawl_run_sources (\n    run_id            TEXT NOT NULL,\n    source            TEXT NOT NULL,\n    started_at        TEXT,\n    finished_at       TEXT,\n    status            TEXT NOT NULL,\n    list_pages        INTEGER NOT NULL DEFAULT 0,\n    stop_reason       TEXT,\n    entries_seen      INTEGER NOT NULL DEFAULT 0,\n    processed         INTEGER NOT NULL DEFAULT 0,\n    counts_json       TEXT NOT NULL DEFAULT '{}',\n    attempts          INTEGER NOT NULL DEFAULT 1,\n    error_category    TEXT,\n    error_summary     TEXT,\n    duration_ms       INTEGER,\n    PRIMARY KEY (run_id, source)\n)",
+      "tbl_name": "crawl_run_sources",
+      "type": "table"
+    },
+    {
+      "name": "crawl_runs",
+      "sql": "CREATE TABLE crawl_runs (\n    run_id            TEXT PRIMARY KEY,\n    namespace         TEXT NOT NULL DEFAULT 'news',\n    schedule_key      TEXT,\n    trigger           TEXT NOT NULL,\n    trigger_ref       TEXT,\n    started_at        TEXT NOT NULL,\n    finished_at       TEXT,\n    status            TEXT NOT NULL,\n    exit_code         INTEGER,\n    days              INTEGER,\n    since             TEXT,\n    cutoff_at         TEXT,\n    force             INTEGER NOT NULL DEFAULT 0,\n    workers           INTEGER,\n    limit_per_source  INTEGER,\n    planned_sources   INTEGER NOT NULL DEFAULT 0,\n    source_ok         INTEGER NOT NULL DEFAULT 0,\n    source_failed     INTEGER NOT NULL DEFAULT 0,\n    source_skipped    INTEGER NOT NULL DEFAULT 0,\n    counts_json       TEXT NOT NULL DEFAULT '{}',\n    error_category    TEXT,\n    error_summary     TEXT,\n    missed_slots_json TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL\n)",
+      "tbl_name": "crawl_runs",
+      "type": "table"
+    },
+    {
+      "name": "crawl_source_state",
+      "sql": "CREATE TABLE crawl_source_state (\n    source                TEXT PRIMARY KEY,\n    last_attempt_at       TEXT,\n    last_success_at       TEXT,\n    consecutive_failures  INTEGER NOT NULL DEFAULT 0,\n    next_earliest_at      TEXT,\n    last_error_category   TEXT,\n    updated_at            TEXT NOT NULL\n)",
+      "tbl_name": "crawl_source_state",
+      "type": "table"
+    },
+    {
+      "name": "scheduler_state",
+      "sql": "CREATE TABLE scheduler_state (\n    job_name              TEXT PRIMARY KEY,\n    last_scheduled_for    TEXT,\n    last_started_at       TEXT,\n    last_finished_at      TEXT,\n    last_run_id           TEXT,\n    next_retry_at         TEXT,\n    consecutive_failures  INTEGER NOT NULL DEFAULT 0,\n    updated_at            TEXT NOT NULL,\n    outbox_route_active   INTEGER NOT NULL DEFAULT 0,\n    last_outbox_readiness_json TEXT,\n    last_outbox_gate_at   TEXT\n)",
+      "tbl_name": "scheduler_state",
+      "type": "table"
+    },
+    {
+      "name": "sqlite_sequence",
+      "sql": "CREATE TABLE sqlite_sequence(name,seq)",
+      "tbl_name": "sqlite_sequence",
+      "type": "table"
+    },
+    {
+      "name": "trg_articles_content_hash_sync",
+      "sql": "CREATE TRIGGER trg_articles_content_hash_sync AFTER UPDATE OF content, title, list_title ON articles WHEN NEW.content_hash IS OLD.content_hash AND (NEW.content IS NOT OLD.content OR (length(COALESCE(NEW.content, '')) < 100 AND COALESCE(NULLIF(NEW.title, ''), NEW.list_title) IS NOT COALESCE(NULLIF(OLD.title, ''), OLD.list_title))) BEGIN UPDATE articles SET content_hash = NULL WHERE rowid = NEW.rowid; END",
+      "tbl_name": "articles",
+      "type": "trigger"
+    }
+  ],
+  "tables": [
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 0,
+          "pk": 1,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "article_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "source",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "url",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "kind",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "path",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "sha256",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "size_bytes",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 8,
+          "dflt_value": "''",
+          "name": "content_type",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 9,
+              "name": "created_at",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_article_archives_created",
+          "origin": "c",
+          "partial": 0,
+          "seq": 0,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "article_id",
+              "seqno": 0
+            },
+            {
+              "cid": 9,
+              "name": "created_at",
+              "seqno": 1
+            }
+          ],
+          "name": "idx_article_archives_article",
+          "origin": "c",
+          "partial": 0,
+          "seq": 1,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 5,
+              "name": "path",
+              "seqno": 0
+            }
+          ],
+          "name": "sqlite_autoindex_article_archives_1",
+          "origin": "u",
+          "partial": 0,
+          "seq": 2,
+          "unique": 1
+        }
+      ],
+      "name": "article_archives",
+      "sql": "CREATE TABLE article_archives (\n    id           INTEGER PRIMARY KEY AUTOINCREMENT,\n    article_id   TEXT NOT NULL,\n    source       TEXT NOT NULL,\n    url          TEXT NOT NULL,\n    kind         TEXT NOT NULL,\n    path         TEXT NOT NULL UNIQUE,\n    sha256       TEXT NOT NULL,\n    size_bytes   INTEGER NOT NULL,\n    content_type TEXT NOT NULL DEFAULT '',\n    created_at   TEXT NOT NULL\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "seq",
+          "notnull": 0,
+          "pk": 1,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "event_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": "'news'",
+          "name": "namespace",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "run_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": "'crawl'",
+          "name": "origin",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "article_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "source",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "content_hash",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "hash_version",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "body_content_hash",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 10,
+          "dflt_value": "'{}'",
+          "name": "input_parts_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "article_updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "change_kind",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 13,
+          "dflt_value": "1",
+          "name": "payload_version",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 14,
+          "dflt_value": "'pending'",
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 15,
+          "dflt_value": "0",
+          "name": "attempts",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 16,
+          "dflt_value": null,
+          "name": "next_attempt_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 17,
+          "dflt_value": null,
+          "name": "lease_owner",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 18,
+          "dflt_value": null,
+          "name": "lease_until",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 19,
+          "dflt_value": null,
+          "name": "last_error_code",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 20,
+          "dflt_value": null,
+          "name": "last_error_summary",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 21,
+          "dflt_value": null,
+          "name": "first_attempt_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 22,
+          "dflt_value": null,
+          "name": "last_error_kind",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 23,
+          "dflt_value": null,
+          "name": "last_http_status",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 24,
+          "dflt_value": null,
+          "name": "payload_bytes",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 25,
+          "dflt_value": null,
+          "name": "dead_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 26,
+          "dflt_value": "0",
+          "name": "replay_count",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 27,
+          "dflt_value": null,
+          "name": "last_replay_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 28,
+          "dflt_value": null,
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 29,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 30,
+          "dflt_value": null,
+          "name": "delivered_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 14,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 25,
+              "name": "dead_at",
+              "seqno": 1
+            },
+            {
+              "cid": 0,
+              "name": "seq",
+              "seqno": 2
+            }
+          ],
+          "name": "idx_article_outbox_dead",
+          "origin": "c",
+          "partial": 0,
+          "seq": 0,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 2,
+              "name": "namespace",
+              "seqno": 0
+            },
+            {
+              "cid": 5,
+              "name": "article_id",
+              "seqno": 1
+            },
+            {
+              "cid": 7,
+              "name": "content_hash",
+              "seqno": 2
+            },
+            {
+              "cid": 8,
+              "name": "hash_version",
+              "seqno": 3
+            }
+          ],
+          "name": "idx_article_outbox_active",
+          "origin": "c",
+          "partial": 1,
+          "seq": 1,
+          "unique": 1
+        },
+        {
+          "columns": [
+            {
+              "cid": 2,
+              "name": "namespace",
+              "seqno": 0
+            },
+            {
+              "cid": 5,
+              "name": "article_id",
+              "seqno": 1
+            },
+            {
+              "cid": 0,
+              "name": "seq",
+              "seqno": 2
+            }
+          ],
+          "name": "idx_article_outbox_article",
+          "origin": "c",
+          "partial": 0,
+          "seq": 2,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 14,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 16,
+              "name": "next_attempt_at",
+              "seqno": 1
+            },
+            {
+              "cid": 0,
+              "name": "seq",
+              "seqno": 2
+            }
+          ],
+          "name": "idx_article_outbox_pending",
+          "origin": "c",
+          "partial": 0,
+          "seq": 3,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "event_id",
+              "seqno": 0
+            }
+          ],
+          "name": "sqlite_autoindex_article_outbox_1",
+          "origin": "u",
+          "partial": 0,
+          "seq": 4,
+          "unique": 1
+        }
+      ],
+      "name": "article_outbox",
+      "sql": "CREATE TABLE article_outbox (\n    seq               INTEGER PRIMARY KEY AUTOINCREMENT,\n    event_id          TEXT NOT NULL UNIQUE,\n    namespace         TEXT NOT NULL DEFAULT 'news',\n    run_id            TEXT,\n    origin            TEXT NOT NULL DEFAULT 'crawl',\n    article_id        TEXT NOT NULL,\n    source            TEXT NOT NULL,\n    content_hash      TEXT NOT NULL,\n    hash_version      TEXT NOT NULL,\n    body_content_hash TEXT,\n    input_parts_json  TEXT NOT NULL DEFAULT '{}',\n    article_updated_at TEXT NOT NULL,\n    change_kind       TEXT NOT NULL,\n    payload_version   INTEGER NOT NULL DEFAULT 1,\n    status            TEXT NOT NULL DEFAULT 'pending',\n    attempts          INTEGER NOT NULL DEFAULT 0,\n    next_attempt_at   TEXT,\n    lease_owner       TEXT,\n    lease_until       TEXT,\n    last_error_code   TEXT,\n    last_error_summary TEXT,\n    first_attempt_at  TEXT,\n    last_error_kind   TEXT,\n    last_http_status  INTEGER,\n    payload_bytes     INTEGER,\n    dead_at           TEXT,\n    replay_count      INTEGER NOT NULL DEFAULT 0,\n    last_replay_at    TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL,\n    delivered_at      TEXT\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "article_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "source",
+          "notnull": 1,
+          "pk": 1,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "url",
+          "notnull": 1,
+          "pk": 2,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "list_title",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "title",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "publish_time",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "publish_time_utc",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "publish_time_source",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "publish_time_raw",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "list_publish_time",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 10,
+          "dflt_value": null,
+          "name": "title_source",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "deadline",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "deadline_raw",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 13,
+          "dflt_value": null,
+          "name": "project_status",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 14,
+          "dflt_value": null,
+          "name": "timezone",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 15,
+          "dflt_value": null,
+          "name": "author",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 16,
+          "dflt_value": null,
+          "name": "content",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 17,
+          "dflt_value": null,
+          "name": "content_length",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 18,
+          "dflt_value": null,
+          "name": "content_hash",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 19,
+          "dflt_value": null,
+          "name": "analysis_hash",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 20,
+          "dflt_value": null,
+          "name": "analysis_hash_version",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 21,
+          "dflt_value": null,
+          "name": "last_run_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 22,
+          "dflt_value": null,
+          "name": "raw_content",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 23,
+          "dflt_value": null,
+          "name": "body_html",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 24,
+          "dflt_value": null,
+          "name": "images",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 25,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 26,
+          "dflt_value": null,
+          "name": "error",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 27,
+          "dflt_value": null,
+          "name": "first_seen_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 28,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 0
+            },
+            {
+              "cid": 5,
+              "name": "publish_time",
+              "seqno": 1
+            },
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 2
+            },
+            {
+              "cid": 6,
+              "name": "publish_time_utc",
+              "seqno": 3
+            }
+          ],
+          "name": "idx_articles_source_legacy_utc_status",
+          "origin": "c",
+          "partial": 1,
+          "seq": 0,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 0
+            },
+            {
+              "cid": 6,
+              "name": "publish_time_utc",
+              "seqno": 1
+            },
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 2
+            }
+          ],
+          "name": "idx_articles_source_utc_status",
+          "origin": "c",
+          "partial": 1,
+          "seq": 1,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 5,
+              "name": "publish_time",
+              "seqno": 1
+            },
+            {
+              "cid": 6,
+              "name": "publish_time_utc",
+              "seqno": 2
+            }
+          ],
+          "name": "idx_articles_status_utc_legacy",
+          "origin": "c",
+          "partial": 1,
+          "seq": 2,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 6,
+              "name": "publish_time_utc",
+              "seqno": 1
+            }
+          ],
+          "name": "idx_articles_status_utc",
+          "origin": "c",
+          "partial": 1,
+          "seq": 3,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": -2,
+              "name": null,
+              "seqno": 1
+            },
+            {
+              "cid": 11,
+              "name": "deadline",
+              "seqno": 2
+            },
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 3
+            },
+            {
+              "cid": 2,
+              "name": "url",
+              "seqno": 4
+            }
+          ],
+          "name": "idx_articles_status_deadline_asc",
+          "origin": "c",
+          "partial": 0,
+          "seq": 4,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": -2,
+              "name": null,
+              "seqno": 1
+            },
+            {
+              "cid": 11,
+              "name": "deadline",
+              "seqno": 2
+            },
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 3
+            },
+            {
+              "cid": 2,
+              "name": "url",
+              "seqno": 4
+            }
+          ],
+          "name": "idx_articles_status_deadline",
+          "origin": "c",
+          "partial": 0,
+          "seq": 5,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 19,
+              "name": "analysis_hash",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_analysis_hash",
+          "origin": "c",
+          "partial": 0,
+          "seq": 6,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 28,
+              "name": "updated_at",
+              "seqno": 1
+            },
+            {
+              "cid": 0,
+              "name": "article_id",
+              "seqno": 2
+            }
+          ],
+          "name": "idx_articles_updated_keyset",
+          "origin": "c",
+          "partial": 0,
+          "seq": 7,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 18,
+              "name": "content_hash",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_content_hash_gap",
+          "origin": "c",
+          "partial": 1,
+          "seq": 8,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 0
+            },
+            {
+              "cid": 18,
+              "name": "content_hash",
+              "seqno": 1
+            }
+          ],
+          "name": "idx_articles_source_content_hash",
+          "origin": "c",
+          "partial": 0,
+          "seq": 9,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 11,
+              "name": "deadline",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_deadline",
+          "origin": "c",
+          "partial": 0,
+          "seq": 10,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 6,
+              "name": "publish_time_utc",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_publish_time_utc",
+          "origin": "c",
+          "partial": 0,
+          "seq": 11,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 28,
+              "name": "updated_at",
+              "seqno": 1
+            },
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 2
+            },
+            {
+              "cid": 2,
+              "name": "url",
+              "seqno": 3
+            }
+          ],
+          "name": "idx_articles_status_updated",
+          "origin": "c",
+          "partial": 0,
+          "seq": 12,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 0
+            },
+            {
+              "cid": 5,
+              "name": "publish_time",
+              "seqno": 1
+            },
+            {
+              "cid": 28,
+              "name": "updated_at",
+              "seqno": 2
+            },
+            {
+              "cid": 14,
+              "name": "timezone",
+              "seqno": 3
+            },
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 4
+            }
+          ],
+          "name": "idx_articles_source_cover",
+          "origin": "c",
+          "partial": 0,
+          "seq": 13,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 5,
+              "name": "publish_time",
+              "seqno": 1
+            },
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 2
+            },
+            {
+              "cid": 2,
+              "name": "url",
+              "seqno": 3
+            }
+          ],
+          "name": "idx_articles_status_published",
+          "origin": "c",
+          "partial": 0,
+          "seq": 14,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 0,
+              "name": "article_id",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_article_id",
+          "origin": "c",
+          "partial": 0,
+          "seq": 15,
+          "unique": 1
+        },
+        {
+          "columns": [
+            {
+              "cid": 5,
+              "name": "publish_time",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_publish_time",
+          "origin": "c",
+          "partial": 0,
+          "seq": 16,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 25,
+              "name": "status",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_status",
+          "origin": "c",
+          "partial": 0,
+          "seq": 17,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_articles_source",
+          "origin": "c",
+          "partial": 0,
+          "seq": 18,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 0
+            },
+            {
+              "cid": 2,
+              "name": "url",
+              "seqno": 1
+            }
+          ],
+          "name": "sqlite_autoindex_articles_1",
+          "origin": "pk",
+          "partial": 0,
+          "seq": 19,
+          "unique": 1
+        }
+      ],
+      "name": "articles",
+      "sql": "CREATE TABLE articles (\n    article_id   TEXT,\n    source       TEXT NOT NULL,\n    url          TEXT NOT NULL,\n    list_title   TEXT,\n    title        TEXT,\n    publish_time TEXT,\n    -- 真实时刻（UTC，YYYY-MM-DD HH:MM:SS）：混时区站点按墙钟比较会错位，\n    -- 统一存 UTC 供时间过滤；publish_time 仍是站点本地墙钟，供展示与排序。\n    publish_time_utc TEXT,\n    -- 发布时间来源与原始文本：xpath/labeled_text/meta/text/video_meta/detail/list，便于排查站点改版。\n    publish_time_source TEXT,\n    publish_time_raw TEXT,\n    -- 列表页给出的日期，用于与详情日期交叉校验。\n    list_publish_time TEXT,\n    -- 标题来源：article_title_xpath / gne_default。\n    title_source TEXT,\n    -- 项目申报列表特化：截止时间与申报状态（news 站点为 NULL）。\n    -- deadline 存站点本地墙钟，deadline_raw 存列表原文。\n    deadline     TEXT,\n    deadline_raw TEXT,\n    project_status TEXT,\n    timezone     TEXT,\n    author       TEXT,\n    content      TEXT,\n    content_length INTEGER,\n    -- 正文内容指纹（sha256，忽略空白差异），用于同站点多 URL 指向同一内容时去重。\n    content_hash TEXT,\n    -- v13：跨服务分析输入指纹（news-analysis-input-v1），与上面去重用的\n    -- content_hash 语义分离；历史行迁移时保持 NULL，由新写入/补偿回填。\n    analysis_hash TEXT,\n    analysis_hash_version TEXT,\n    last_run_id  TEXT,\n    raw_content  TEXT,\n    -- 清洗后的正文 HTML（白名单标签/属性），供前端富文本渲染；历史行补列后为 NULL。\n    body_html    TEXT,\n    images       TEXT,\n    status       TEXT NOT NULL,\n    error        TEXT,\n    first_seen_at TEXT,\n    updated_at   TEXT,\n    PRIMARY KEY (source, url)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 0,
+          "pk": 1,
+          "type": "TEXT"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "type",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "payload",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "result",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "error",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "started_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "finished_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "type",
+              "seqno": 0
+            },
+            {
+              "cid": 3,
+              "name": "payload",
+              "seqno": 1
+            },
+            {
+              "cid": 2,
+              "name": "status",
+              "seqno": 2
+            }
+          ],
+          "name": "idx_crawl_jobs_dedupe",
+          "origin": "c",
+          "partial": 0,
+          "seq": 0,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 6,
+              "name": "created_at",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_crawl_jobs_created_at",
+          "origin": "c",
+          "partial": 0,
+          "seq": 1,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 2,
+              "name": "status",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_crawl_jobs_status",
+          "origin": "c",
+          "partial": 0,
+          "seq": 2,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 0,
+              "name": "id",
+              "seqno": 0
+            }
+          ],
+          "name": "sqlite_autoindex_crawl_jobs_1",
+          "origin": "pk",
+          "partial": 0,
+          "seq": 3,
+          "unique": 1
+        }
+      ],
+      "name": "crawl_jobs",
+      "sql": "CREATE TABLE crawl_jobs (\n    id          TEXT PRIMARY KEY,\n    type        TEXT NOT NULL,\n    status      TEXT NOT NULL,\n    payload     TEXT NOT NULL,\n    result      TEXT,\n    error       TEXT,\n    created_at  TEXT NOT NULL,\n    started_at  TEXT,\n    finished_at TEXT\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "run_id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "TEXT"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "source",
+          "notnull": 1,
+          "pk": 2,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "started_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "finished_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": "0",
+          "name": "list_pages",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "stop_reason",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": "0",
+          "name": "entries_seen",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 8,
+          "dflt_value": "0",
+          "name": "processed",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 9,
+          "dflt_value": "'{}'",
+          "name": "counts_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 10,
+          "dflt_value": "1",
+          "name": "attempts",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "error_category",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "error_summary",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 13,
+          "dflt_value": null,
+          "name": "duration_ms",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 0
+            },
+            {
+              "cid": 3,
+              "name": "finished_at",
+              "seqno": 1
+            }
+          ],
+          "name": "idx_crawl_run_sources_source",
+          "origin": "c",
+          "partial": 0,
+          "seq": 0,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 0,
+              "name": "run_id",
+              "seqno": 0
+            },
+            {
+              "cid": 1,
+              "name": "source",
+              "seqno": 1
+            }
+          ],
+          "name": "sqlite_autoindex_crawl_run_sources_1",
+          "origin": "pk",
+          "partial": 0,
+          "seq": 1,
+          "unique": 1
+        }
+      ],
+      "name": "crawl_run_sources",
+      "sql": "CREATE TABLE crawl_run_sources (\n    run_id            TEXT NOT NULL,\n    source            TEXT NOT NULL,\n    started_at        TEXT,\n    finished_at       TEXT,\n    status            TEXT NOT NULL,\n    list_pages        INTEGER NOT NULL DEFAULT 0,\n    stop_reason       TEXT,\n    entries_seen      INTEGER NOT NULL DEFAULT 0,\n    processed         INTEGER NOT NULL DEFAULT 0,\n    counts_json       TEXT NOT NULL DEFAULT '{}',\n    attempts          INTEGER NOT NULL DEFAULT 1,\n    error_category    TEXT,\n    error_summary     TEXT,\n    duration_ms       INTEGER,\n    PRIMARY KEY (run_id, source)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "run_id",
+          "notnull": 0,
+          "pk": 1,
+          "type": "TEXT"
+        },
+        {
+          "cid": 1,
+          "dflt_value": "'news'",
+          "name": "namespace",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "schedule_key",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "trigger",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "trigger_ref",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "started_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "finished_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "exit_code",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "days",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 10,
+          "dflt_value": null,
+          "name": "since",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "cutoff_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 12,
+          "dflt_value": "0",
+          "name": "force",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 13,
+          "dflt_value": null,
+          "name": "workers",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 14,
+          "dflt_value": null,
+          "name": "limit_per_source",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 15,
+          "dflt_value": "0",
+          "name": "planned_sources",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 16,
+          "dflt_value": "0",
+          "name": "source_ok",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 17,
+          "dflt_value": "0",
+          "name": "source_failed",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 18,
+          "dflt_value": "0",
+          "name": "source_skipped",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 19,
+          "dflt_value": "'{}'",
+          "name": "counts_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 20,
+          "dflt_value": null,
+          "name": "error_category",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 21,
+          "dflt_value": null,
+          "name": "error_summary",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 22,
+          "dflt_value": null,
+          "name": "missed_slots_json",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 23,
+          "dflt_value": null,
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 24,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 7,
+              "name": "status",
+              "seqno": 0
+            },
+            {
+              "cid": 5,
+              "name": "started_at",
+              "seqno": 1
+            }
+          ],
+          "name": "idx_crawl_runs_status",
+          "origin": "c",
+          "partial": 0,
+          "seq": 0,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 5,
+              "name": "started_at",
+              "seqno": 0
+            }
+          ],
+          "name": "idx_crawl_runs_started",
+          "origin": "c",
+          "partial": 0,
+          "seq": 1,
+          "unique": 0
+        },
+        {
+          "columns": [
+            {
+              "cid": 0,
+              "name": "run_id",
+              "seqno": 0
+            }
+          ],
+          "name": "sqlite_autoindex_crawl_runs_1",
+          "origin": "pk",
+          "partial": 0,
+          "seq": 2,
+          "unique": 1
+        }
+      ],
+      "name": "crawl_runs",
+      "sql": "CREATE TABLE crawl_runs (\n    run_id            TEXT PRIMARY KEY,\n    namespace         TEXT NOT NULL DEFAULT 'news',\n    schedule_key      TEXT,\n    trigger           TEXT NOT NULL,\n    trigger_ref       TEXT,\n    started_at        TEXT NOT NULL,\n    finished_at       TEXT,\n    status            TEXT NOT NULL,\n    exit_code         INTEGER,\n    days              INTEGER,\n    since             TEXT,\n    cutoff_at         TEXT,\n    force             INTEGER NOT NULL DEFAULT 0,\n    workers           INTEGER,\n    limit_per_source  INTEGER,\n    planned_sources   INTEGER NOT NULL DEFAULT 0,\n    source_ok         INTEGER NOT NULL DEFAULT 0,\n    source_failed     INTEGER NOT NULL DEFAULT 0,\n    source_skipped    INTEGER NOT NULL DEFAULT 0,\n    counts_json       TEXT NOT NULL DEFAULT '{}',\n    error_category    TEXT,\n    error_summary     TEXT,\n    missed_slots_json TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "source",
+          "notnull": 0,
+          "pk": 1,
+          "type": "TEXT"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "last_attempt_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "last_success_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": "0",
+          "name": "consecutive_failures",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "next_earliest_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "last_error_category",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 0,
+              "name": "source",
+              "seqno": 0
+            }
+          ],
+          "name": "sqlite_autoindex_crawl_source_state_1",
+          "origin": "pk",
+          "partial": 0,
+          "seq": 0,
+          "unique": 1
+        }
+      ],
+      "name": "crawl_source_state",
+      "sql": "CREATE TABLE crawl_source_state (\n    source                TEXT PRIMARY KEY,\n    last_attempt_at       TEXT,\n    last_success_at       TEXT,\n    consecutive_failures  INTEGER NOT NULL DEFAULT 0,\n    next_earliest_at      TEXT,\n    last_error_category   TEXT,\n    updated_at            TEXT NOT NULL\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "job_name",
+          "notnull": 0,
+          "pk": 1,
+          "type": "TEXT"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "last_scheduled_for",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "last_started_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "last_finished_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "last_run_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "next_retry_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": "0",
+          "name": "consecutive_failures",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": "0",
+          "name": "outbox_route_active",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "last_outbox_readiness_json",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 10,
+          "dflt_value": null,
+          "name": "last_outbox_gate_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        }
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "columns": [
+            {
+              "cid": 0,
+              "name": "job_name",
+              "seqno": 0
+            }
+          ],
+          "name": "sqlite_autoindex_scheduler_state_1",
+          "origin": "pk",
+          "partial": 0,
+          "seq": 0,
+          "unique": 1
+        }
+      ],
+      "name": "scheduler_state",
+      "sql": "CREATE TABLE scheduler_state (\n    job_name              TEXT PRIMARY KEY,\n    last_scheduled_for    TEXT,\n    last_started_at       TEXT,\n    last_finished_at      TEXT,\n    last_run_id           TEXT,\n    next_retry_at         TEXT,\n    consecutive_failures  INTEGER NOT NULL DEFAULT 0,\n    updated_at            TEXT NOT NULL,\n    outbox_route_active   INTEGER NOT NULL DEFAULT 0,\n    last_outbox_readiness_json TEXT,\n    last_outbox_gate_at   TEXT\n)"
+    }
+  ],
+  "triggers": [
+    {
+      "name": "trg_articles_content_hash_sync",
+      "sql": "CREATE TRIGGER trg_articles_content_hash_sync AFTER UPDATE OF content, title, list_title ON articles WHEN NEW.content_hash IS OLD.content_hash AND (NEW.content IS NOT OLD.content OR (length(COALESCE(NEW.content, '')) < 100 AND COALESCE(NULLIF(NEW.title, ''), NEW.list_title) IS NOT COALESCE(NULLIF(OLD.title, ''), OLD.list_title))) BEGIN UPDATE articles SET content_hash = NULL WHERE rowid = NEW.rowid; END",
+      "tbl_name": "articles",
+      "type": "trigger"
+    }
+  ]
+}
