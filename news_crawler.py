@@ -327,6 +327,13 @@ _PERFORMANCE_INDEX_SQL = (
     "ON article_outbox(status, next_attempt_at, seq)",
     "CREATE INDEX IF NOT EXISTS idx_article_outbox_article "
     "ON article_outbox(namespace, article_id, seq)",
+    # /v1/articles、详情与 /v1/articles/changes(updated_since) 的
+    # correlated MAX(seq) 只按 article_id 关联，不带 namespace；上面的
+    # (namespace, article_id, seq) 因前导列不匹配无法服务该子查询，
+    # SQLite 会对外层每一行全表扫描 article_outbox。单独补 (article_id, seq)
+    # 覆盖索引让子查询走 SEARCH ... USING COVERING INDEX。
+    "CREATE INDEX IF NOT EXISTS idx_article_outbox_article_seq "
+    "ON article_outbox(article_id, seq)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_article_outbox_active "
     "ON article_outbox(namespace, article_id, content_hash, hash_version) "
     "WHERE status IN ('pending', 'inflight')",
@@ -421,6 +428,9 @@ def sync_article_analysis_state(
     if not emit_outbox:
         return {**snapshot, "event_seq": None}
     now = analysis_contract.format_utc()
+    # 历史行可能没有 updated_at；outbox.article_updated_at 为 NOT NULL，缺失时
+    # 用事件写入时刻兜底，不改写 articles.updated_at 本身。
+    article_updated_at = row[12] or now
     active = conn.execute(
         "SELECT seq FROM article_outbox WHERE namespace = ? AND article_id = ? "
         "AND content_hash = ? AND hash_version = ? "
@@ -436,7 +446,7 @@ def sync_article_analysis_state(
             (
                 body_content_hash,
                 parts_json,
-                row[12],
+                article_updated_at,
                 now,
                 run_id,
                 seq,
@@ -475,7 +485,7 @@ def sync_article_analysis_state(
                 new_version,
                 body_content_hash,
                 parts_json,
-                row[12],
+                article_updated_at,
                 change_kind,
                 analysis_contract.PAYLOAD_VERSION,
                 now,
@@ -498,7 +508,7 @@ def sync_article_analysis_state(
         conn.execute(
             "UPDATE article_outbox SET body_content_hash = ?, input_parts_json = ?, "
             "article_updated_at = ?, updated_at = ? WHERE seq = ?",
-            (body_content_hash, parts_json, row[12], now, seq),
+            (body_content_hash, parts_json, article_updated_at, now, seq),
         )
     return {**snapshot, "event_seq": seq}
 
