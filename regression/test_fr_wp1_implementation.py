@@ -1057,7 +1057,11 @@ class ComposeLegacyDefaultsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, h.mock_insight() as server:
             db = str(Path(tmp) / "news.db")
             h.seed(db)
-            with mock.patch.dict(os.environ, env_for(default_resolved), clear=True):
+            # compose 默认锁文件是容器内 /app/data/.outbox.drain.lock；CI runner 上 /app 不存在且不可写，
+            # 这里只验证默认开关与 drain 行为，把锁文件指向临时目录（不改变 compose 默认值断言）。
+            drain_env = env_for(default_resolved)
+            drain_env["OUTBOX_LOCK_FILE"] = str(Path(tmp) / ".outbox.drain.lock")
+            with mock.patch.dict(os.environ, drain_env, clear=True):
                 cfg = outbox.DrainConfig.from_env(
                     insight_url=server.url(), schema_negotiation_ttl=0
                 )
