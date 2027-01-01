@@ -532,6 +532,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # 按 RFC 5987 同时给 ASCII 兜底名和 UTF-8 的 filename*。
                 "Content-Disposition": _attachment_disposition(filename),
                 "X-Archive-SHA256": str(item.get("sha256") or ""),
+                "X-Content-Type-Options": "nosniff",
             },
         )
 
