@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import json
 import socket
 import sqlite3
@@ -122,6 +123,75 @@ class _DripServer:
             handler.join(timeout=1.0)
 
 
+class _RawExchangeServer:
+    """Single-shot raw server for truncated responses and slow TLS handshakes."""
+
+    def __init__(
+        self,
+        payload: bytes = b"",
+        *,
+        drip: bytes | None = None,
+        keep_open_seconds: float = 0.0,
+        drip_interval: float = 0.05,
+    ) -> None:
+        self.payload = payload
+        self.drip = drip
+        self.keep_open_seconds = keep_open_seconds
+        self.drip_interval = drip_interval
+        self.requests = 0
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(5)
+        self._sock.settimeout(0.05)
+        self.url = f"http://127.0.0.1:{int(self._sock.getsockname()[1])}/item"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            self.requests += 1
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(0.5)
+            try:
+                conn.recv(65536)
+            except OSError:
+                pass
+            if self.payload:
+                conn.sendall(self.payload)
+            if self.drip:
+                end = time.monotonic() + self.keep_open_seconds
+                while time.monotonic() < end and not self._stop.is_set():
+                    conn.sendall(self.drip)
+                    if self._stop.wait(self.drip_interval):
+                        return
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=1.0)
+
+
 class FetchTotalDeadlineTests(unittest.TestCase):
     HTML = b"<html><body>ok</body></html>"
     JSON = b'{"ok": true}'
@@ -207,6 +277,152 @@ class FetchTotalDeadlineTests(unittest.TestCase):
         self.assertEqual(len(_RecordingTimer.instances), 2)
         self.assertTrue(all(timer.finished.is_set() for timer in _RecordingTimer.instances))
 
+
+    def test_premature_eof_with_declared_content_length_is_rejected(self) -> None:
+        payload = (
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+            b"Content-Length: 1000\r\nConnection: close\r\n\r\n"
+            b"<html><body>truncated"
+        )
+        cases = (
+            ("html_no_validator", lambda u: url_extract.fetch_html(u)),
+            (
+                "html_pinned_validator",
+                lambda u: url_extract.fetch_html(u, url_validator=lambda _url: None),
+            ),
+            ("json_no_validator", lambda u: url_extract.fetch_json(u)),
+            (
+                "json_pinned_validator",
+                lambda u: url_extract.fetch_json(u, url_validator=lambda _url: None),
+            ),
+        )
+        for name, call in cases:
+            with self.subTest(case=name):
+                server = _RawExchangeServer(payload)
+                try:
+                    with (
+                        mock.patch.object(url_extract, "MAX_FETCH_TOTAL_SECONDS", 5.0),
+                        self.assertRaises(http.client.IncompleteRead),
+                    ):
+                        call(server.url)
+                finally:
+                    server.close()
+
+    def test_connect_and_tls_phases_register_watchdog_and_recompute_budget(self) -> None:
+        clock = [100.0]
+        observed: dict[str, Any] = {}
+        deadline = clock[0] + 2.5
+        state: dict[str, Any] = {"expired": False}
+        watchdog = url_extract._RequestWatchdog(deadline, state)
+
+        class FakeSock:
+            def __init__(self) -> None:
+                self.timeout: float | None = None
+                self.shutdown_called = False
+                self.closed = False
+
+            def settimeout(self, timeout: float) -> None:
+                self.timeout = timeout
+
+            def connect(self, addr: Any) -> None:
+                clock[0] += 2.0  # slow TCP connect consumes most of the budget
+
+            def setsockopt(self, *args: Any) -> None:
+                pass
+
+            def shutdown(self, how: int) -> None:
+                self.shutdown_called = True
+                observed["shutdown_how"] = how
+
+            def close(self) -> None:
+                self.closed = True
+
+        class FakeSSL:
+            def wrap_socket(self, sock: FakeSock, server_hostname: str | None = None) -> FakeSock:
+                observed["timeout_at_tls_start"] = sock.timeout
+                observed["watchdog_bound_before_tls"] = watchdog._sock is sock
+                clock[0] = deadline + 0.001
+                watchdog._expire()
+                observed["shutdown_called"] = sock.shutdown_called
+                return sock
+
+        created: list[FakeSock] = []
+
+        def factory(*args: Any, **kwargs: Any) -> FakeSock:
+            sock = FakeSock()
+            created.append(sock)
+            return sock
+
+        with (
+            mock.patch.object(url_extract, "_MONOTONIC", lambda: clock[0]),
+            mock.patch.object(
+                url_extract.socket,
+                "getaddrinfo",
+                return_value=[
+                    (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 443))
+                ],
+            ),
+            mock.patch.object(url_extract.socket, "socket", side_effect=factory),
+        ):
+            result = url_extract._validated_create_connection(
+                "example.test",
+                443,
+                25.0,
+                lambda _url: None,
+                ssl_context=FakeSSL(),  # type: ignore[arg-type]
+                deadline=deadline,
+                deadline_state=state,
+                watchdog=watchdog,
+            )
+        self.assertIs(result, created[0])
+        self.assertAlmostEqual(observed["timeout_at_tls_start"], 0.5, places=3)
+        self.assertTrue(observed["watchdog_bound_before_tls"])
+        self.assertTrue(observed["shutdown_called"])
+        self.assertTrue(state["expired"])
+
+    def test_deadline_create_connection_binds_watchdog_before_tcp_connect(self) -> None:
+        clock = [0.0]
+        observed: dict[str, Any] = {}
+        deadline = 10.0
+        state: dict[str, Any] = {"expired": False}
+        watchdog = url_extract._RequestWatchdog(deadline, state)
+        holder: dict[str, Any] = {}
+
+        class FakeSock:
+            def settimeout(self, timeout: float) -> None:
+                self.timeout = timeout
+
+            def connect(self, addr: Any) -> None:
+                observed["bound_before_connect"] = watchdog._sock is self
+                clock[0] += 1.0
+
+            def setsockopt(self, *args: Any) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        def factory(*args: Any, **kwargs: Any) -> FakeSock:
+            sock = FakeSock()
+            holder["sock"] = sock
+            return sock
+
+        with (
+            mock.patch.object(url_extract, "_MONOTONIC", lambda: clock[0]),
+            mock.patch.object(
+                url_extract.socket,
+                "getaddrinfo",
+                return_value=[
+                    (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 80))
+                ],
+            ),
+            mock.patch.object(url_extract.socket, "socket", side_effect=factory),
+        ):
+            result = url_extract._deadline_create_connection(
+                "example.test", 80, deadline, state, watchdog
+            )
+        self.assertIs(result, holder["sock"])
+        self.assertTrue(observed["bound_before_connect"])
 
 class ChangesQueryPlanTests(unittest.TestCase):
     NOW = "2027-01-01 00:00:00"

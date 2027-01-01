@@ -1,5 +1,6 @@
 """Fetch a news article URL and extract title/content with GNE."""
 
+import errno
 import functools
 import http.client
 import json
@@ -299,6 +300,9 @@ def _validated_create_connection(
     ssl_context: ssl.SSLContext | None = None,
     server_hostname: str | None = None,
     scheme: str = "https",
+    deadline: float | None = None,
+    deadline_state: dict[str, Any] | None = None,
+    watchdog: Any = None,
 ):
     """解析一次主机并在连接前校验「即将连接的那个 IP」。
 
@@ -321,8 +325,11 @@ def _validated_create_connection(
             connection_validator(host, ip, port, scheme)
         else:
             url_validator(_ip_literal_url(ip, port=port, scheme=scheme))
+        attempt_timeout = _deadline_timeout(deadline) if deadline is not None else timeout
         sock = socket.socket(family, socktype, proto)
-        sock.settimeout(timeout)
+        sock.settimeout(attempt_timeout)
+        if watchdog is not None:
+            watchdog.rebind(sock)
         try:
             sock.connect(sockaddr)
         except OSError as exc:
@@ -334,13 +341,28 @@ def _validated_create_connection(
             continue
         if ssl_context is not None:
             try:
-                sock = ssl_context.wrap_socket(sock, server_hostname=server_hostname or host)
+                if deadline is not None:
+                    sock.settimeout(_deadline_timeout(deadline))
+                if watchdog is not None:
+                    watchdog.rebind(sock)
+                wrapped = ssl_context.wrap_socket(
+                    sock, server_hostname=server_hostname or host
+                )
             except BaseException:
+                if (
+                    deadline is not None
+                    and deadline_state is not None
+                    and _MONOTONIC() >= deadline
+                ):
+                    deadline_state["expired"] = True
                 try:
                     sock.close()
                 except OSError:
                     pass
                 raise
+            sock = wrapped
+            if watchdog is not None:
+                watchdog.rebind(sock)
         return sock
     raise last_error or OSError(f"无法连接到 {host}")
 
@@ -440,6 +462,53 @@ def _finish_deadline_connect(conn: Any) -> None:
         raise TimeoutError("总时限预算已耗尽")
 
 
+def _deadline_create_connection(
+    host: str,
+    port: int,
+    deadline: float,
+    deadline_state: dict[str, Any],
+    watchdog: _RequestWatchdog,
+    source_address: tuple[str, int] | None = None,
+):
+    """socket.create_connection with an absolute deadline and early watchdog bind.
+
+    Each address attempt gets only the remaining budget, and the watchdog owns the
+    socket before connect() blocks so an expired deadline can shut it down even
+    while the TCP handshake is still in progress.
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    except OSError as exc:
+        raise urllib.error.URLError(f"无法解析主机 {host}: {exc}") from exc
+    last_error: Exception | None = None
+    for family, socktype, proto, _canon, sockaddr in infos:
+        sock = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            if source_address:
+                sock.bind(source_address)
+            sock.settimeout(_deadline_timeout(deadline))
+            watchdog.rebind(sock)
+            sock.connect(sockaddr)
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError as exc:
+                if getattr(exc, "errno", None) != errno.ENOPROTOOPT:
+                    raise
+            return sock
+        except OSError as exc:
+            last_error = exc
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            if _MONOTONIC() >= deadline:
+                deadline_state["expired"] = True
+                raise TimeoutError("总时限预算已耗尽") from exc
+    raise last_error or OSError(f"无法连接到 {host}")
+
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     def __init__(
         self,
@@ -468,7 +537,14 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         _prepare_deadline_connect(self)
         try:
             self.sock = _validated_create_connection(
-                self.host, self.port, self.timeout, self._url_validator, scheme="http"
+                self.host,
+                self.port,
+                self.timeout,
+                self._url_validator,
+                scheme="http",
+                deadline=self._abs_deadline,
+                deadline_state=self._deadline_state,
+                watchdog=self._watchdog,
             )
         except Exception:
             if self._abs_deadline - _MONOTONIC() <= 0:
@@ -520,6 +596,9 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
                 ssl_context=context,
                 server_hostname=self.host,
                 scheme="https",
+                deadline=self._abs_deadline,
+                deadline_state=self._deadline_state,
+                watchdog=self._watchdog,
             )
         except Exception:
             if self._abs_deadline - _MONOTONIC() <= 0:
@@ -548,7 +627,14 @@ class _DeadlineHTTPConnection(http.client.HTTPConnection):
     def connect(self) -> None:
         _prepare_deadline_connect(self)
         try:
-            super().connect()
+            self.sock = _deadline_create_connection(
+                self.host,
+                self.port,
+                self._abs_deadline,
+                self._deadline_state,
+                self._watchdog,
+                getattr(self, "source_address", None),
+            )
         except Exception:
             if self._abs_deadline - _MONOTONIC() <= 0:
                 self._deadline_state["expired"] = True
@@ -575,7 +661,30 @@ class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
     def connect(self) -> None:
         _prepare_deadline_connect(self)
         try:
-            super().connect()
+            sock = _deadline_create_connection(
+                self.host,
+                self.port,
+                self._abs_deadline,
+                self._deadline_state,
+                self._watchdog,
+                getattr(self, "source_address", None),
+            )
+            self.sock = sock
+            tunnel_host = getattr(self, "_tunnel_host", None)
+            if tunnel_host:
+                self.sock.settimeout(_deadline_timeout(self._abs_deadline))
+                tunnel = getattr(self, "_tunnel", None)
+                if callable(tunnel):
+                    tunnel()
+            server_hostname = tunnel_host if tunnel_host else self.host
+            self.sock.settimeout(_deadline_timeout(self._abs_deadline))
+            self._watchdog.rebind(self.sock)
+            ssl_context = getattr(self, "_context", None)
+            if ssl_context is None:
+                raise OSError("TLS context unavailable")
+            self.sock = ssl_context.wrap_socket(
+                self.sock, server_hostname=server_hostname
+            )
         except Exception:
             if self._abs_deadline - _MONOTONIC() <= 0:
                 self._deadline_state["expired"] = True
@@ -1528,6 +1637,14 @@ def fetch_json(
                             # 抛超时；必须按总时限失败，不能把截断响应当完整数据。
                             if deadline_state.get("expired") or time.monotonic() >= deadline:
                                 raise TimeoutError(timeout_message)
+                            # read1 在声明了 Content-Length 但服务端提前关闭时不抛
+                            # IncompleteRead，而是返回 b''；不校验剩余长度会把残缺正文
+                            # 当成功交给上游写入。
+                            remaining_length = getattr(resp, "length", None)
+                            if isinstance(remaining_length, int) and remaining_length > 0:
+                                raise http.client.IncompleteRead(
+                                    b"".join(chunks), total + remaining_length
+                                )
                             break
                         total += len(chunk)
                         if total > MAX_DECODED_BYTES:
@@ -1765,6 +1882,14 @@ def fetch_html(
                             # 抛超时；必须按总时限失败，不能把截断响应当完整数据。
                             if deadline_state.get("expired") or time.monotonic() >= deadline:
                                 raise TimeoutError(timeout_message)
+                            # read1 在声明了 Content-Length 但服务端提前关闭时不抛
+                            # IncompleteRead，而是返回 b''；不校验剩余长度会把残缺正文
+                            # 当成功交给上游写入。
+                            remaining_length = getattr(resp, "length", None)
+                            if isinstance(remaining_length, int) and remaining_length > 0:
+                                raise http.client.IncompleteRead(
+                                    b"".join(chunks), total + remaining_length
+                                )
                             break
                         total += len(chunk)
                         if total > MAX_DECODED_BYTES:
