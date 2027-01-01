@@ -91,4 +91,4 @@ WP0 冻结 → 集成后刷新（contract freeze §13）：news OpenAPI/schema �
 - WP1–WP6：wpN/implementation-report.md、review*.md、日志与基准 JSON。
 - WP7：wp7/results.json（副本 fast-release-wp7/results.json）、harness 源码 fast-release-wp7/*.py、runs/post-merge-final2-20270101/evidence/。
 - WP8：fast-release-baseline-evidence/wp8-security-baseline.md、fast-release-wp8-security-addendum-2027-01-01.md。
-- WP9：wp9/final-*-gates.txt、final-*.log、fast-release-wp9/backup-restore-drill.json、rollback-dry-run.json、version-manifest.json、final-gates.md。
+- WP9：wp9/final-*-gates.txt、final-*.log、fast-release-wp9/backup-restore-drill.json、rollback-dry-run.json、version-manifest-2027-01-01.json、final-gates.md。
