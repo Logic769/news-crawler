@@ -162,6 +162,77 @@ class _DripServer:
         self._thread.join(timeout=1.0)
 
 
+class _ChunkDripServer:
+    """Immediate headers, then slow drip of chunk length line or trailer bytes."""
+
+    def __init__(self, *, body: bytes, phase: str = "chunk_line", interval: float = 0.04) -> None:
+        self.interval = interval
+        self.phase = phase
+        self.body = body
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(5)
+        self._sock.settimeout(0.05)
+        self.port = int(self._sock.getsockname()[1])
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.requests = 0
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            self.requests += 1
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(0.5)
+            try:
+                conn.recv(65536)
+            except OSError:
+                pass
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+            )
+            chunk = f"{len(self.body):x}\r\n".encode("ascii") + self.body + b"\r\n"
+            trailer = b"0\r\nX-Slow-Trailer: " + b"a" * 20 + b"\r\n\r\n"
+            if self.phase == "chunk_line":
+                slow = chunk + trailer
+            else:
+                conn.sendall(chunk)
+                slow = trailer
+            for byte in slow:
+                if self._stop.is_set():
+                    return
+                conn.sendall(bytes([byte]))
+                time.sleep(self.interval)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=1.0)
+
+
 class OutboxDeadlineBudgetTests(unittest.TestCase):
     def test_post_header_drip_respects_total_wall_deadline(self) -> None:
         server = _DripServer()
@@ -209,6 +280,145 @@ class OutboxDeadlineBudgetTests(unittest.TestCase):
                 self.assertEqual(server.requests, 1)
         finally:
             server.close()
+
+    def test_post_chunked_slow_chunk_line_body_respects_watchdog(self) -> None:
+        server = _ChunkDripServer(body=b'{"data":{"results":[]}}', phase="chunk_line")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                db = str(Path(tmp) / "news.db")
+                h.seed(db)
+                cfg = h.make_config(
+                    server.url, event_schema="v1", timeout=5.0, total_timeout=0.35,
+                    max_attempts=3, schema_negotiation_ttl=0,
+                )
+                started = time.monotonic()
+                summary = outbox.drain_outbox(db, cfg, now=NOW)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 1.0)
+                self.assertEqual(summary["retried"], 1)
+                self.assertEqual(summary["delivered"], 0)
+                row = h.rows(db)[0]
+                self.assertEqual(row["status"], "pending")
+                self.assertEqual(row["last_error_code"], "timeout")
+                self.assertEqual(row["attempts"], 1)
+        finally:
+            server.close()
+
+    def test_capabilities_chunked_slow_trailer_respects_watchdog(self) -> None:
+        body = b'{"data":{"ingest":{"payload_versions":[1,2]}}}'
+        server = _ChunkDripServer(body=body, phase="trailer")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                db = str(Path(tmp) / "news.db")
+                h.seed(db)
+                cfg = h.make_config(
+                    server.url, event_schema="v2", timeout=5.0, total_timeout=0.35,
+                    schema_negotiation_ttl=0,
+                )
+                started = time.monotonic()
+                summary = outbox.drain_outbox(db, cfg, now=NOW)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 1.0)
+                self.assertEqual(summary["errors"][0]["code"], "capability_timeout")
+                self.assertEqual(summary["claimed"], 0)
+                row = h.rows(db)[0]
+                self.assertEqual(row["status"], "pending")
+                self.assertEqual(row["attempts"], 0)
+        finally:
+            server.close()
+
+    def test_renew_leases_busy_exhaustion_releases_before_send(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "news.db")
+            h.seed(db)
+            cfg = h.make_config(
+                "http://127.0.0.1:9", event_schema="v1", timeout=10.0,
+                total_timeout=0.25, max_attempts=1, schema_negotiation_ttl=0,
+            )
+            holder = sqlite3.connect(db, timeout=1, check_same_thread=False)
+            orig_renew = outbox._renew_leases
+            releasers: list[threading.Thread] = []
+            posted: list[Any] = []
+
+            def busy_renew(*args: Any, **kwargs: Any) -> None:
+                holder.execute("BEGIN IMMEDIATE")
+                t = threading.Thread(
+                    target=OutboxDeadlineBudgetTests._release_after,
+                    args=(holder, 0.45),
+                    daemon=True,
+                )
+                t.start()
+                releasers.append(t)
+                return orig_renew(*args, **kwargs)
+
+            with mock.patch.object(outbox, "_renew_leases", side_effect=busy_renew), mock.patch.object(
+                outbox, "_post_batch", side_effect=lambda *a, **k: posted.append(1)
+            ):
+                summary = outbox.drain_outbox(db, cfg, now=NOW)
+            for t in releasers:
+                t.join(timeout=2)
+            self.assertEqual(posted, [])
+            self.assertEqual(summary["claimed"], 1)
+            self.assertEqual(summary["retried"], 1)
+            self.assertEqual(summary["requests_sent"], 0)
+            self.assertEqual(summary["dead"], 0)
+            row = h.rows(db)[0]
+            self.assertEqual(row["status"], "pending")
+            self.assertEqual(row["attempts"], 0)
+            self.assertIsNone(row["first_attempt_at"])
+            self.assertIsNone(row["lease_owner"])
+            self.assertEqual(row["last_error_code"], "timeout")
+
+    def test_renew_busy_after_413_parent_preserves_frozen_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "news.db")
+            h.seed(db, url="https://e.com/a", title="A", content="a")
+            h.seed(db, url="https://e.com/b", title="B", content="b")
+            cfg = h.make_config(
+                "http://127.0.0.1:9", event_schema="v1", timeout=10.0,
+                total_timeout=0.4, max_attempts=3, schema_negotiation_ttl=0,
+            )
+            holder = sqlite3.connect(db, timeout=1, check_same_thread=False)
+            orig_renew = outbox._renew_leases
+            renew_calls = {"n": 0}
+            releasers: list[threading.Thread] = []
+            posted: list[int] = []
+
+            def renew_then_lock(*args: Any, **kwargs: Any) -> None:
+                renew_calls["n"] += 1
+                if renew_calls["n"] == 2:
+                    holder.execute("BEGIN IMMEDIATE")
+                    t = threading.Thread(
+                        target=OutboxDeadlineBudgetTests._release_after,
+                        args=(holder, 0.55),
+                        daemon=True,
+                    )
+                    t.start()
+                    releasers.append(t)
+                return orig_renew(*args, **kwargs)
+
+            def parent_413(
+                config: Any, payloads: list[dict[str, Any]], deadline: float | None = None
+            ) -> dict[str, Any]:
+                posted.append(len(payloads))
+                return {"status": 413, "headers": {}, "raw": ""}
+
+            with mock.patch.object(outbox, "_renew_leases", side_effect=renew_then_lock), mock.patch.object(
+                outbox, "_post_batch", side_effect=parent_413
+            ):
+                summary = outbox.drain_outbox(db, cfg, now=NOW)
+            for t in releasers:
+                t.join(timeout=2)
+            self.assertEqual(renew_calls["n"], 2)
+            self.assertEqual(posted, [2])
+            self.assertEqual(summary["requests_sent"], 1)
+            self.assertEqual(summary["retried"], 2)
+            self.assertEqual(summary["dead"], 0)
+            rows = h.rows(db)
+            self.assertEqual([r["status"] for r in rows], ["pending", "pending"])
+            self.assertTrue(all(r["attempts"] == 0 for r in rows))
+            self.assertTrue(all(r["first_attempt_at"] is not None for r in rows))
+            self.assertTrue(all(r["lease_owner"] is None for r in rows))
 
     def test_renew_leases_crossing_deadline_releases_without_consuming_attempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,6 +577,48 @@ class OutboxDeadlineBudgetTests(unittest.TestCase):
                 e for e in second["events"] if e.get("status") == "superseded"
             )
             self.assertEqual(superseded_event["replacement_seq"], new_seq)
+
+    def test_build_send_batch_busy_exhaustion_releases_claimed_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "news.db")
+            h.seed(db)
+            cfg = h.make_config(
+                "http://127.0.0.1:9", event_schema="v1", timeout=10.0,
+                total_timeout=0.25, max_attempts=3, schema_negotiation_ttl=0,
+            )
+            holder = sqlite3.connect(db, timeout=1, check_same_thread=False)
+            orig_build = outbox._build_send_batch
+            releasers: list[threading.Thread] = []
+            posted: list[Any] = []
+
+            def busy_build(*args: Any, **kwargs: Any) -> Any:
+                holder.execute("BEGIN IMMEDIATE")
+                t = threading.Thread(
+                    target=OutboxDeadlineBudgetTests._release_after,
+                    args=(holder, 0.45),
+                    daemon=True,
+                )
+                t.start()
+                releasers.append(t)
+                return orig_build(*args, **kwargs)
+
+            with mock.patch.object(outbox, "_build_send_batch", side_effect=busy_build), mock.patch.object(
+                outbox, "_post_batch", side_effect=lambda *a, **k: posted.append(1)
+            ):
+                summary = outbox.drain_outbox(db, cfg, now=NOW)
+            for t in releasers:
+                t.join(timeout=2)
+            self.assertEqual(posted, [])
+            self.assertEqual(summary["claimed"], 1)
+            self.assertEqual(summary["retried"], 1)
+            self.assertEqual(summary["requests_sent"], 0)
+            row = h.rows(db)[0]
+            self.assertEqual(row["status"], "pending")
+            self.assertEqual(row["attempts"], 0)
+            self.assertIsNone(row["first_attempt_at"])
+            self.assertIsNone(row["lease_owner"])
+            self.assertEqual(row["last_error_code"], "timeout")
+            self.assertIsNotNone(row["next_attempt_at"])
 
     def test_claim_lock_wait_is_bounded_by_remaining_round_budget(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

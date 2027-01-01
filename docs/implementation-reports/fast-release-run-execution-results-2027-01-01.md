@@ -203,7 +203,7 @@
 | news-insight-openapi.json | a21278a4113586d9c05abdbcf53606f58e869c4dd0bba654f738007db4c0fb1f | 722b5050544f81b1c3cf4108942e87239b1bb02dc86a5f3dbf4208fd8e8e32db | +1 path POST /v1/jobs/{job_id}/cancel（51 paths/18 schemas） |
 | news-schema.json | 217e924ce4242588db6b1195b26fce28f216e6d1043db732498f6f0f6f688ce3 | 同左 | 未变（user_version=14，8 表/39 索引） |
 | news-insight-schema.json | 904a3a198f5fb872e6c9b47660e08ed0a9b93d6e37ff6fe41f5fba39033f88c0 | 2b5fb4a34e3eb9dc872770d82a923e780a067bb89ed9e8cfe4b9c3c1ca103326 | 39 表/113 索引不变；llm_attempts 增 provider/operation |
-| shared-fixtures-sha256.json | 7457e595372a5e0b29646a47a51662a5281a7eefced4c3e153d60b1509c7a424 | 同左 | 该清单为同步前基线，仍记录当时 Web v1 4 个 / v2 10 个字节差异，不能单独证明最终一致；同步后由 WP7 E15 复验权威/Web/Android 镜像逐字节一致、三处 `node verify.mjs` exit 0、无多余文件（`fast-release-wp7/results.json` E15，13 checks passed；E16 Web contractV2 Vitest passed） |
+| shared-fixtures-sha256.json | 7457e595372a5e0b29646a47a51662a5281a7eefced4c3e153d60b1509c7a424 | 同左 | 该清单为同步前基线，仍记录当时 Web v1 4 个 / v2 10 个字节差异，不能单独证明最终一致；同步后仅由 WP7 E15 复验 **contract-v2** 镜像：权威/Web/Android contract-v2 逐字节一致、三处 `node verify.mjs` exit 0、无多余文件（`fast-release-wp7/results.json` E15，13 checks passed；E16 仅运行 Web contractV2 Vitest passed）；**v1（contract/）镜像同步后未复验**，不据此宣称一致 |
 | contracts/manifest.sha256 | e65ce90b800e3fb0294b32f0543316d2966fa4f07f123bcb6b735d7be47c8411 | 41887965fb04bc3ac1f94826ec4053ff77ec71b55c4fa4b0b65a3c8cd9a17339 | 上列 5 文件清单 |
 
 无破坏性 API/schema 变更；旧字段/错误 envelope/分页契约保持；旧客户端兼容。

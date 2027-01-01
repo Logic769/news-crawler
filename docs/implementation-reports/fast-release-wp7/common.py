@@ -62,6 +62,14 @@ def clean_env(extra: dict[str, Any] | None = None) -> dict[str, str]:
     return env
 
 
+def drop_env_prefix(env: dict[str, str], prefix: str) -> dict[str, str]:
+    """Drop inherited variables whose name starts with prefix (case-insensitive)."""
+    wanted = prefix.upper()
+    for key in [k for k in env if k.upper().startswith(wanted)]:
+        env.pop(key, None)
+    return env
+
+
 def alloc_port() -> int:
     for port in range(PORT_MIN, PORT_MAX + 1):
         if port in _used_ports:
@@ -235,6 +243,8 @@ def start_insight(
             "STAGE_MAX_ATTEMPTS": "2",
         }
     )
+    # Host LLM_BUDGET_* must not leak into the isolated main insight process; E11 opts back in via extra_env.
+    drop_env_prefix(env, "LLM_BUDGET_")
     if base_extra:
         env.update({k: str(v) for k, v in base_extra.items()})
     if extra_env:

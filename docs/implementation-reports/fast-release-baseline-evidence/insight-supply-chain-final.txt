@@ -1,0 +1,6 @@
+# WP0 insight supply-chain targeted retest (post-SBOM fix)
+# source: E:\news-insight git archive 735002b (clean snapshot, SBOM model_manifest_sha256 fixed in this commit)
+# command: E:\news-insight\.venv\Scripts\python.exe -B -X utf8 -m pytest -q tests/tools/test_check_supply_chain.py
+..........                                                               [100%]
+10 passed in 0.43s
+exit_code=0

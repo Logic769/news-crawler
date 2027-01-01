@@ -114,14 +114,24 @@ def percentile(values: list[float], pct: float) -> float | None:
     return float(ordered[lo] * (1.0 - frac) + ordered[hi] * frac)
 
 
-def stats(samples: list[float], *, errors: int = 0, warmup: int = 0) -> dict[str, Any]:
-    total = len(samples) + errors
+def stats(
+    samples: list[float],
+    *,
+    errors: int = 0,
+    warmup: int = 0,
+    attempts: int | None = None,
+) -> dict[str, Any]:
+    # error_rate must use one interval for numerator and denominator: warmup
+    # failures and warmup successes both count as attempts, while latency
+    # samples can still exclude warmup successes.
+    total = len(samples) + errors if attempts is None else int(attempts)
     ordered = sorted(samples)
     p50 = percentile(samples, 50)
     p95 = percentile(samples, 95)
     p99 = percentile(samples, 99)
     return {
         "samples": len(samples),
+        "attempts": total,
         "errors": errors,
         "error_rate": round(errors / total, 6) if total else 0.0,
         "mean_ms": round(sum(samples) / len(samples), 4) if samples else None,
@@ -137,14 +147,17 @@ def stats(samples: list[float], *, errors: int = 0, warmup: int = 0) -> dict[str
 def time_call(fn: Callable[[], Any], *, warmup: int, iterations: int) -> dict[str, Any]:
     errors = 0
     last_error = ""
-    for _ in range(max(0, warmup)):
+    warmup_count = max(0, warmup)
+    iteration_count = max(0, iterations)
+    attempts = warmup_count + iteration_count
+    for _ in range(warmup_count):
         try:
             fn()
         except Exception as exc:  # pragma: no cover - surfaced in report
             errors += 1
             last_error = f"{type(exc).__name__}"
     samples: list[float] = []
-    for _ in range(iterations):
+    for _ in range(iteration_count):
         start = time.perf_counter()
         try:
             fn()
@@ -153,7 +166,7 @@ def time_call(fn: Callable[[], Any], *, warmup: int, iterations: int) -> dict[st
             last_error = f"{type(exc).__name__}"
             continue
         samples.append((time.perf_counter() - start) * 1000.0)
-    out = stats(samples, errors=errors, warmup=warmup)
+    out = stats(samples, errors=errors, warmup=warmup, attempts=attempts)
     if last_error:
         out["last_error"] = last_error
     return out
@@ -435,6 +448,7 @@ def run_benchmark(
         conn.execute("PRAGMA busy_timeout=30000")
         write_samples: list[float] = []
         write_errors = 0
+        write_attempts = 0
         payload_bytes = 0
         amp_rows_written = 0
         amp_rounds = 0
@@ -444,6 +458,7 @@ def run_benchmark(
         try:
             outbox_before = int(conn.execute("SELECT COUNT(*) FROM article_outbox").fetchone()[0])
             for round_index in range(warmup + write_rounds):
+                write_attempts += 1
                 start = time.perf_counter()
                 round_title_bytes = 0
                 round_content_bytes = 0
@@ -486,7 +501,12 @@ def run_benchmark(
         finally:
             conn.close()
         db_after_batch_closed = db_size(db_path, busy_timeout_ms=write_busy_timeout)
-        timings["batch_write_10"] = stats(write_samples, errors=write_errors, warmup=warmup)
+        timings["batch_write_10"] = stats(
+            write_samples,
+            errors=write_errors,
+            warmup=warmup,
+            attempts=write_attempts,
+        )
         timings["batch_write_10"].update({
             "rows_per_batch": WRITE_BATCH_SIZE,
             "rounds": write_rounds,

@@ -641,6 +641,107 @@ def _embedding_disabled_cli_env(data: Path) -> dict[str, str]:
     return {"DATA_DIR": str(data), "EMBEDDING_BACKEND": "none"}
 
 
+BACKFILL_REQUIRED_FIELDS = (
+    "status",
+    "embedded",
+    "skipped",
+    "failed",
+    "remaining",
+    "runtime_available",
+    "dry_run",
+    "unavailable_reason",
+)
+RECONCILE_REQUIRED_CATEGORIES = (
+    "missing_in_insight",
+    "orphan",
+    "hash_mismatch",
+    "legacy",
+    "outbox_backlog",
+    "queued_stale",
+    "stage_incomplete",
+    "embedding_missing",
+)
+
+
+def _validate_backfill_report(
+    result: dict[str, Any],
+    *,
+    expected_rc: int,
+    expected_status: str,
+    expected_dry_run: bool,
+) -> tuple[bool, dict[str, Any]]:
+    payload = result.get("json")
+    issues: list[str] = []
+    rc = result.get("rc")
+    if rc != expected_rc:
+        issues.append(f"rc={rc!r} expected {expected_rc}")
+    if not isinstance(payload, dict):
+        issues.append("structured JSON report missing")
+        payload = {}
+    else:
+        missing = [k for k in BACKFILL_REQUIRED_FIELDS if k not in payload]
+        if missing:
+            issues.append("missing fields: " + ",".join(missing))
+        if payload.get("status") != expected_status:
+            issues.append(f"status={payload.get('status')!r} expected {expected_status!r}")
+        if payload.get("dry_run") is not expected_dry_run:
+            issues.append(f"dry_run={payload.get('dry_run')!r} expected {expected_dry_run!r}")
+        embedded = payload.get("embedded")
+        if isinstance(embedded, bool) or not isinstance(embedded, int) or embedded != 0:
+            issues.append(f"embedded={embedded!r} expected integer 0")
+        if payload.get("runtime_available") is not False:
+            issues.append(f"runtime_available={payload.get('runtime_available')!r} expected false")
+        reason = payload.get("unavailable_reason")
+        if not isinstance(reason, str) or not reason:
+            issues.append("unavailable_reason missing or empty")
+    detail = {
+        "rc": rc,
+        "expected_rc": expected_rc,
+        "issues": issues,
+        "embedded": payload.get("embedded"),
+        "status": payload.get("status"),
+    }
+    return not issues, detail
+
+
+def _validate_reconcile_report(
+    report: Any,
+) -> tuple[bool, dict[str, Any], dict[str, int] | None, dict[str, Any] | None]:
+    issues: list[str] = []
+    counts: dict[str, int] = {}
+    if not isinstance(report, dict):
+        return False, {"issues": ["report is not a JSON object"], "keys": []}, None, None
+    cats = report.get("categories")
+    if not isinstance(cats, dict):
+        issues.append("categories missing or not an object")
+    else:
+        for cat, entry in cats.items():
+            count = entry.get("count") if isinstance(entry, dict) else None
+            if isinstance(count, bool) or not isinstance(count, int):
+                issues.append(f"categories.{cat}.count missing or not an integer")
+            else:
+                counts[cat] = count
+        missing_cats = [c for c in RECONCILE_REQUIRED_CATEGORIES if c not in cats]
+        if missing_cats:
+            issues.append("missing categories: " + ",".join(missing_cats))
+    totals = report.get("totals")
+    totals_out: dict[str, Any] | None = None
+    if not isinstance(totals, dict):
+        issues.append("totals missing or not an object")
+    else:
+        findings = totals.get("findings")
+        if isinstance(findings, bool) or not isinstance(findings, int):
+            issues.append("totals.findings missing or not an integer")
+        else:
+            totals_out = {"findings": findings}
+            if not issues and findings != sum(counts.values()):
+                issues.append("totals.findings != sum(categories counts)")
+    detail = {"issues": issues, "keys": sorted(report.keys())[:20]}
+    if issues:
+        return False, detail, None, None
+    return True, detail, counts, totals_out
+
+
 def _scan_tree_for_secrets(roots: list[Path], secret_values: list[str]) -> list[str]:
     leaked: list[str] = []
     for root in roots:
@@ -2078,35 +2179,51 @@ def c_e13(ctx: CaseCtx) -> None:
     )
     dry = h.cli(
         "e13_backfill_dry",
-        [str(C.INSIGHT_PY), "-m", "app", "backfill-embeddings", "--dry-run", "--limit", "5"],
+        [str(C.INSIGHT_PY), "-m", "app", "backfill-embeddings", "--dry-run", "--report", "--limit", "5"],
         cwd=C.INSIGHT_ROOT,
         env_extra=env,
     )
-    djson = dry.get("json") or {}
+    djson = dry.get("json")
+    dry_ok, dry_detail = _validate_backfill_report(dry, expected_rc=0, expected_status="dry_run", expected_dry_run=True)
+    ctx.check("backfill_dry.expected_rc_and_report", dry_ok, **dry_detail)
     ctx.check(
         "backfill_dry.no_fake_success",
-        dry["rc"] in (0, 1, 2) and int(djson.get("embedded") or 0) == 0,
+        dry_ok and isinstance(djson, dict) and djson.get("embedded") == 0,
         rc=dry["rc"],
-        out=str(djson)[:500],
+        embedded=djson.get("embedded") if isinstance(djson, dict) else None,
+        issues=dry_detail["issues"],
     )
     real = h.cli(
         "e13_backfill_real",
-        [str(C.INSIGHT_PY), "-m", "app", "backfill-embeddings", "--limit", "5"],
+        [str(C.INSIGHT_PY), "-m", "app", "backfill-embeddings", "--report", "--limit", "5"],
         cwd=C.INSIGHT_ROOT,
         env_extra=env,
     )
-    rjson = real.get("json") or {}
+    rjson = real.get("json")
     after = int(C.db_one(idb, "SELECT COUNT(*) FROM article_embeddings") or 0)
+    real_ok, real_detail = _validate_backfill_report(
+        real, expected_rc=2, expected_status="unavailable", expected_dry_run=False
+    )
+    ctx.check("backfill_unavailable.expected_rc_and_report", real_ok, **real_detail)
     ctx.check(
         "backfill_unavailable.no_fake_vectors",
-        after == emb_total_before and int(rjson.get("embedded") or 0) == 0,
+        real_ok and after == emb_total_before,
         rc=real["rc"],
-        embedded=rjson.get("embedded"),
+        embedded=rjson.get("embedded") if isinstance(rjson, dict) else None,
         after=after,
+        issues=real_detail["issues"],
     )
     ctx.save(
         "embedding",
-        {"semantic_coverage": cov, "embedding_health": ehj, "dry": djson, "real": rjson, "embeddings_after": after},
+        {
+            "semantic_coverage": cov,
+            "embedding_health": ehj,
+            "dry": djson,
+            "real": rjson,
+            "dry_issues": dry_detail["issues"],
+            "real_issues": real_detail["issues"],
+            "embeddings_after": after,
+        },
     )
 
 
@@ -2190,15 +2307,28 @@ def c_e14a(ctx: CaseCtx) -> None:
             "EMBEDDING_BACKEND": "none",
         },
     )
-    rep = res.get("json") or {}
+    raw_rep = res.get("json")
+    rep = raw_rep if isinstance(raw_rep, dict) else {}
     ctx.equal("reconcile.rc", res["rc"], 0)
     ctx.check(
         "reconcile.read_only_dry_run",
         rep.get("dry_run") is True and rep.get("apply") is False,
         keys=sorted(rep.keys())[:15],
     )
-    cats = rep.get("categories") if isinstance(rep.get("categories"), dict) else {}
-    counts = {k: int((v or {}).get("count") or 0) for k, v in cats.items() if isinstance(v, dict)}
+    valid, detail, counts, totals = _validate_reconcile_report(raw_rep)
+    ctx.check("reconcile.report_structure", valid, **detail)
+    if not valid or counts is None or totals is None:
+        ctx.save(
+            "reconcile",
+            {
+                "report": raw_rep,
+                "counts": None,
+                "totals": None,
+                "unexplained": None,
+                "issues": detail["issues"],
+            },
+        )
+        return
     for cat in (
         "missing_in_insight",
         "orphan",
@@ -2208,10 +2338,10 @@ def c_e14a(ctx: CaseCtx) -> None:
         "queued_stale",
         "stage_incomplete",
     ):
-        ctx.equal(f"reconcile.{cat}.count", counts.get(cat, 0), 0)
-    totals = rep.get("totals") if isinstance(rep.get("totals"), dict) else {}
-    emb_missing = counts.get("embedding_missing", 0)
-    unexplained = int(totals.get("findings") or 0) - emb_missing
+        ctx.equal(f"reconcile.{cat}.count", counts[cat], 0)
+    emb_missing = counts["embedding_missing"]
+    findings = totals["findings"]
+    unexplained = findings - emb_missing
     ctx.check(
         "reconcile.embedding_missing_visible",
         emb_missing >= 0,
@@ -2222,7 +2352,7 @@ def c_e14a(ctx: CaseCtx) -> None:
         "reconcile.findings_zero_unexplained",
         unexplained,
         0,
-        findings=totals.get("findings"),
+        findings=findings,
         embedding_missing=emb_missing,
         counts=counts,
     )

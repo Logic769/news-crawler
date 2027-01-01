@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -85,6 +86,129 @@ class HarnessReviewRegressionTest(unittest.TestCase):
         env = HARNESS._embedding_disabled_cli_env(self.tmp)
         self.assertEqual(env["DATA_DIR"], str(self.tmp))
         self.assertEqual(env["EMBEDDING_BACKEND"], "none")
+
+    def test_backfill_report_requires_expected_rc_and_structured_fields(self) -> None:
+        valid = {
+            "rc": 2,
+            "json": {
+                "status": "unavailable",
+                "embedded": 0,
+                "skipped": 0,
+                "failed": 0,
+                "remaining": 2,
+                "runtime_available": False,
+                "dry_run": False,
+                "unavailable_reason": "embedding_backend_disabled",
+            },
+        }
+        ok, detail = HARNESS._validate_backfill_report(
+            valid, expected_rc=2, expected_status="unavailable", expected_dry_run=False
+        )
+        self.assertTrue(ok, detail)
+        invalid_cases = [
+            {"rc": 2, "json": None},
+            {"rc": 0, "json": valid["json"]},
+            {"rc": 2, "json": {**valid["json"], "embedded": None}},
+            {"rc": 2, "json": {k: v for k, v in valid["json"].items() if k != "remaining"}},
+            {"rc": 2, "json": {**valid["json"], "status": "ok"}},
+            {"rc": 2, "json": {**valid["json"], "runtime_available": True}},
+        ]
+        for result in invalid_cases:
+            ok, detail = HARNESS._validate_backfill_report(
+                result, expected_rc=2, expected_status="unavailable", expected_dry_run=False
+            )
+            self.assertFalse(ok, result)
+            self.assertTrue(detail["issues"], result)
+        dry = {
+            "rc": 0,
+            "json": {
+                "status": "dry_run",
+                "embedded": 0,
+                "skipped": 0,
+                "failed": 0,
+                "remaining": 2,
+                "runtime_available": False,
+                "dry_run": True,
+                "unavailable_reason": "embedding_runtime_uninitialized",
+            },
+        }
+        ok, detail = HARNESS._validate_backfill_report(
+            dry, expected_rc=0, expected_status="dry_run", expected_dry_run=True
+        )
+        self.assertTrue(ok, detail)
+
+    def test_reconcile_report_requires_categories_and_totals(self) -> None:
+        cats = {name: {"count": 0} for name in HARNESS.RECONCILE_REQUIRED_CATEGORIES}
+        cats["embedding_missing"]["count"] = 2
+        valid = {"dry_run": True, "apply": False, "categories": cats, "totals": {"findings": 2}}
+        ok, detail, counts, totals = HARNESS._validate_reconcile_report(valid)
+        self.assertTrue(ok, detail)
+        self.assertIsNotNone(counts)
+        self.assertIsNotNone(totals)
+        if counts is None or totals is None:
+            self.fail(detail)
+        self.assertEqual(counts["embedding_missing"], 2)
+        self.assertEqual(totals["findings"], 2)
+        invalid_cases = [
+            None,
+            {},
+            {"categories": cats},
+            {"totals": {"findings": 2}},
+            {"categories": cats, "totals": {}},
+            {"categories": cats, "totals": {"findings": 0}},
+            {"categories": {k: v for k, v in cats.items() if k != "orphan"}, "totals": {"findings": 2}},
+            {"categories": {**cats, "orphan": {}}, "totals": {"findings": 2}},
+        ]
+        for report in invalid_cases:
+            ok, detail, counts, totals = HARNESS._validate_reconcile_report(report)
+            self.assertFalse(ok, report)
+            self.assertIsNone(counts, report)
+            self.assertIsNone(totals, report)
+            self.assertTrue(detail["issues"], report)
+
+    def test_start_insight_strips_inherited_llm_budget_but_keeps_case_override(self) -> None:
+        common = HARNESS.C
+        captured: dict[str, Any] = {}
+        orig_service = common.Service
+        orig_wait = common.wait_http_ok
+        orig_env = os.environ.copy()
+
+        class FakeService:
+            def __init__(self, name: str, cmd: list[str], cwd: Path, env: dict[str, str], log_path: Path):
+                captured["env"] = env
+
+            def stop(self) -> None:
+                pass
+
+        try:
+            common.Service = FakeService
+            common.wait_http_ok = lambda *args, **kwargs: True
+            os.environ["LLM_BUDGET_GLOBAL_HARD"] = "0.5"
+            os.environ["llm_budget_daily_hard"] = "2"
+            common.start_insight(
+                self.tmp / "logs",
+                tag="budget-strip",
+                port=1,
+                data_dir=self.tmp / "data",
+                api_key="k",
+            )
+            env = captured["env"]
+            self.assertFalse([k for k in env if k.upper().startswith("LLM_BUDGET_")], env)
+            captured.clear()
+            common.start_insight(
+                self.tmp / "logs",
+                tag="budget-e11",
+                port=2,
+                data_dir=self.tmp / "data2",
+                api_key="k",
+                extra_env={"LLM_BUDGET_GLOBAL_HARD": "0.00001"},
+            )
+            self.assertEqual(captured["env"].get("LLM_BUDGET_GLOBAL_HARD"), "0.00001")
+        finally:
+            common.Service = orig_service
+            common.wait_http_ok = orig_wait
+            os.environ.clear()
+            os.environ.update(orig_env)
 
     def _run_e17(self, files: dict[str, str]) -> Any:
         res_dir = self.tmp / "app" / "build" / "test-results" / "testDebugUnitTest"
@@ -225,6 +349,8 @@ class DocsReviewRegressionTest(unittest.TestCase):
     def test_manifest_crlf_verification_command_documented(self) -> None:
         readme = (DOCS / "fast-release-contracts" / "README.md").read_text(encoding="utf-8")
         self.assertIn("tr -d '\\r' < manifest.sha256 | sha256sum -c -", readme)
+        self.assertIn("tr -d '\\r' < manifest.sha256 | shasum -a 256 -c -", readme)
+        self.assertIn("macOS", readme)
         self.assertIn("不改动被校验的快照字节", readme)
 
     def test_shared_fixtures_baseline_distinguished_from_post_sync_evidence(self) -> None:
@@ -244,6 +370,11 @@ class DocsReviewRegressionTest(unittest.TestCase):
             self.assertIn("同步前基线", text)
             self.assertIn("E15", text)
             self.assertIn("E16", text)
+        for text in (readme, freeze, results):
+            line = next(ln for ln in text.splitlines() if "同步前基线" in ln and "E15" in ln)
+            self.assertIn("contract-v2", line)
+            self.assertIn("v1", line)
+            self.assertIn("未", line)
         wp7_results = json.loads((WP7_DIR / "results.json").read_text(encoding="utf-8"))
         by_id = {c["id"]: c for c in wp7_results["cases"]}
         self.assertEqual(by_id["E15"]["status"], "passed")
@@ -267,8 +398,9 @@ class DocsReviewRegressionTest(unittest.TestCase):
         self.assertIn("requirements_lock_sha256 does not match requirements.lock", text)
         self.assertIn("9 passed, 1 failed", text)
         self.assertIn("model_manifest_sha256 does not match MODEL_MANIFEST.json", text)
-        self.assertIn("insight-supply-chain-final.log", text)
-        log = (DOCS / "fast-release-baseline-evidence" / "insight-supply-chain-final.log").read_text(encoding="utf-8")
+        self.assertIn("insight-supply-chain-final.txt", text)
+        self.assertNotIn("insight-supply-chain-final.log", text)
+        log = (DOCS / "fast-release-baseline-evidence" / "insight-supply-chain-final.txt").read_text(encoding="utf-8")
         self.assertIn("10 passed", log)
         self.assertIn("exit_code=0", log)
 

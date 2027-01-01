@@ -246,50 +246,48 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-class _DeadlineConnectionMixin:
-    """Enforce one absolute wall-clock deadline across an HTTP exchange.
+class _RequestWatchdog:
+    """Absolute-deadline watchdog for one HTTP exchange (headers + body).
 
-    opener.open(timeout=...) only sets a per-socket-operation timeout, so a
-    slow-drip peer can reset it on every byte while sending the status line or
-    headers. A watchdog shuts the socket down once the absolute deadline is
-    reached, covering connect/send/status-line/header reads. getresponse
-    disarms it after headers arrive; _read_bounded bounds the body against
-    the same deadline.
+    The timer starts when the connection handshake begins and stays armed until
+    the caller finishes reading (or fails to read) the response body. It keeps a
+    direct reference to the active socket because urllib's do_open clears
+    HTTPConnection.sock after getresponse() returns, while chunked/trailer body
+    reads still use that same socket object.
     """
 
-    timeout: Any
+    def __init__(self, deadline: float, state: dict[str, Any]) -> None:
+        self._deadline = float(deadline)
+        self._state = state
+        self._sock: Any = None
+        self._timer: threading.Timer | None = None
+        self._cancelled = False
+        self._lock = threading.Lock()
 
-    def __init__(
-        self,
-        *args: Any,
-        deadline: float,
-        deadline_state: dict[str, Any],
-        **kwargs: Any,
-    ) -> None:
-        self._abs_deadline = float(deadline)
-        self._deadline_state = deadline_state
-        self._watchdog: threading.Timer | None = None
-        remaining = self._abs_deadline - float(_MONOTONIC())
-        kwargs["timeout"] = max(0.001, remaining)
-        super().__init__(*args, **kwargs)
+    def start(self, sock: Any = None) -> None:
+        with self._lock:
+            if self._cancelled:
+                return
+            if sock is not None:
+                self._sock = sock
+            if self._timer is None:
+                delay = max(0.0, self._deadline - float(_MONOTONIC()))
+                timer = threading.Timer(delay, self._expire)
+                timer.daemon = True
+                self._timer = timer
+                timer.start()
 
-    def _arm_watchdog(self) -> None:
-        self._disarm_watchdog()
-        delay = max(0.0, self._abs_deadline - float(_MONOTONIC()))
-        timer = threading.Timer(delay, self._expire)
-        timer.daemon = True
-        self._watchdog = timer
-        timer.start()
-
-    def _disarm_watchdog(self) -> None:
-        timer = self._watchdog
-        self._watchdog = None
-        if timer is not None:
-            timer.cancel()
+    def rebind(self, sock: Any) -> None:
+        if sock is None:
+            return
+        with self._lock:
+            if not self._cancelled:
+                self._sock = sock
 
     def _expire(self) -> None:
-        self._deadline_state["expired"] = True
-        sock = getattr(self, "sock", None)
+        with self._lock:
+            self._state["expired"] = True
+            sock = self._sock
         if sock is None:
             return
         try:
@@ -297,29 +295,75 @@ class _DeadlineConnectionMixin:
         except OSError:
             pass
 
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            timer = self._timer
+            self._timer = None
+            self._sock = None
+        if timer is not None:
+            timer.cancel()
+
+
+class _DeadlineConnectionMixin:
+    """Enforce one absolute wall-clock deadline across an HTTP exchange.
+
+    opener.open(timeout=...) only sets a per-socket-operation timeout, so a
+    slow-drip peer can reset it on every byte while sending headers or chunked
+    body/trailer bytes. The shared watchdog shuts the active socket down at the
+    absolute deadline; getresponse keeps it armed and rebinds it to the actual
+    response socket until the caller finishes reading or fails.
+    """
+
+    timeout: Any
+    sock: Any
+
+    def __init__(
+        self,
+        *args: Any,
+        deadline: float,
+        deadline_state: dict[str, Any],
+        watchdog: _RequestWatchdog,
+        **kwargs: Any,
+    ) -> None:
+        self._abs_deadline = float(deadline)
+        self._deadline_state = deadline_state
+        self._watchdog = watchdog
+        remaining = self._abs_deadline - float(_MONOTONIC())
+        kwargs["timeout"] = max(0.001, remaining)
+        super().__init__(*args, **kwargs)
+
     def connect(self) -> None:
         remaining = self._abs_deadline - float(_MONOTONIC())
         if remaining <= 0:
             self._deadline_state["expired"] = True
             raise TimeoutError("request total timeout budget exceeded before connect")
         self.timeout = max(0.001, remaining)
-        self._arm_watchdog()
+        self._watchdog.start()
         try:
             super().connect()  # type: ignore[misc]
         except Exception:
             if self._abs_deadline - float(_MONOTONIC()) <= 0:
                 self._deadline_state["expired"] = True
-            self._disarm_watchdog()
             raise
+        self._watchdog.rebind(self.sock)
+        if self._abs_deadline - float(_MONOTONIC()) <= 0:
+            self._deadline_state["expired"] = True
+            raise TimeoutError("request total timeout budget exceeded after connect")
 
     def getresponse(self, *args: Any, **kwargs: Any) -> Any:
-        try:
-            return super().getresponse(*args, **kwargs)  # type: ignore[misc]
-        finally:
-            self._disarm_watchdog()
+        response = super().getresponse(*args, **kwargs)  # type: ignore[misc]
+        # Keep the watchdog armed through response-body reading; bind it to the
+        # response's real socket before urllib clears connection.sock.
+        sock = self.sock
+        if sock is None:
+            sock = getattr(
+                getattr(getattr(response, "fp", None), "raw", None), "_sock", None
+            )
+        self._watchdog.rebind(sock)
+        return response
 
     def close(self) -> None:
-        self._disarm_watchdog()
         super().close()  # type: ignore[misc]
 
 
@@ -332,25 +376,32 @@ class _DeadlineHTTPSConnection(_DeadlineConnectionMixin, http.client.HTTPSConnec
 
 
 class _DeadlineHTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, deadline: float, deadline_state: dict[str, Any]) -> None:
+    def __init__(
+        self, deadline: float, deadline_state: dict[str, Any], watchdog: _RequestWatchdog
+    ) -> None:
         super().__init__()
         self._deadline = deadline
         self._deadline_state = deadline_state
+        self._watchdog = watchdog
 
     def http_open(self, req: urllib.request.Request) -> Any:
         http_class = functools.partial(
             _DeadlineHTTPConnection,
             deadline=self._deadline,
             deadline_state=self._deadline_state,
+            watchdog=self._watchdog,
         )
         return self.do_open(http_class, req)
 
 
 class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, deadline: float, deadline_state: dict[str, Any]) -> None:
+    def __init__(
+        self, deadline: float, deadline_state: dict[str, Any], watchdog: _RequestWatchdog
+    ) -> None:
         super().__init__()
         self._deadline = deadline
         self._deadline_state = deadline_state
+        self._watchdog = watchdog
         self._deadline_context = getattr(self, "_context", None)
 
     def https_open(self, req: urllib.request.Request) -> Any:
@@ -358,19 +409,31 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
             _DeadlineHTTPSConnection,
             deadline=self._deadline,
             deadline_state=self._deadline_state,
+            watchdog=self._watchdog,
         )
         return self.do_open(http_class, req, context=self._deadline_context)
 
 
 def _build_deadline_opener(deadline: float) -> tuple[Any, dict[str, Any]]:
     deadline_state: dict[str, Any] = {"expired": False}
+    watchdog = _RequestWatchdog(deadline, deadline_state)
+    deadline_state["watchdog"] = watchdog
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _NoRedirectHandler(),
-        _DeadlineHTTPHandler(deadline, deadline_state),
-        _DeadlineHTTPSHandler(deadline, deadline_state),
+        _DeadlineHTTPHandler(deadline, deadline_state, watchdog),
+        _DeadlineHTTPSHandler(deadline, deadline_state, watchdog),
     )
     return opener, deadline_state
+
+
+def _cancel_deadline_watchdog(deadline_state: dict[str, Any]) -> None:
+    watchdog = deadline_state.get("watchdog")
+    if watchdog is not None:
+        watchdog.cancel()
+
+
+
 
 
 def _connect(db_path: str, read_only: bool = False) -> sqlite3.Connection:
@@ -928,6 +991,8 @@ def _post_batch(
             "transport_error": "timeout" if timed_out else "network",
             "request_started": True,
         }
+    finally:
+        _cancel_deadline_watchdog(deadline_state)
 
 
 def _probe_capabilities(
@@ -982,6 +1047,8 @@ def _probe_capabilities(
         )
         code = "capability_timeout" if timed_out else "capability_unreachable"
         return {"schema": None, "error": code, "http_status": None, "started": False}
+    finally:
+        _cancel_deadline_watchdog(deadline_state)
     if status in (404, 405):
         return {"schema": "v1", "error": None, "http_status": status, "started": True}
     if status in (401, 403):
@@ -1610,14 +1677,24 @@ def _send_batch(
             snapshot_sent=sent_externally,
         )
         return
-    _renew_leases(
-        db_path,
-        owner,
-        [int(item["seq"]) for item in items],
-        now_dt,
-        config.lease_seconds,
-        deadline=deadline,
-    )
+    try:
+        _renew_leases(
+            db_path,
+            owner,
+            [int(item["seq"]) for item in items],
+            now_dt,
+            config.lease_seconds,
+            deadline=deadline,
+        )
+    except analysis_contract.DbBusyRetryExhausted:
+        # Round-budget lock wait exhausted before the request started: release
+        # unsent events with the independent cleanup budget, restore attempts,
+        # and keep the snapshot-frozen marker for 413-derived children.
+        _release_unsent_to_pending(
+            db_path, items, owner, summary, config, now_dt, now_s, rng,
+            snapshot_sent=sent_externally,
+        )
+        return
     # Lease renewal can wait on a SQLite write lock past the round deadline;
     # do not start a request that has no remaining budget.
     if deadline is not None and float(_MONOTONIC()) >= float(deadline):
@@ -1814,10 +1891,20 @@ def drain_once(
                 generator, snapshot_sent=False,
             )
             return summary
-        send_items = _build_send_batch(
-            db_path, claimed, summary, now_s, lease_owner, event_schema=schema,
-            deadline=round_deadline,
-        )
+        try:
+            send_items = _build_send_batch(
+                db_path, claimed, summary, now_s, lease_owner, event_schema=schema,
+                deadline=round_deadline,
+            )
+        except analysis_contract.DbBusyRetryExhausted:
+            # Claim committed, then the build-batch lock wait exhausted the
+            # remaining round budget: restore claimed events as unsent pending
+            # using the independent cleanup budget instead of leaving inflight.
+            _release_unsent_to_pending(
+                db_path, claimed, lease_owner, summary, config, now_dt, now_s,
+                generator, snapshot_sent=False,
+            )
+            return summary
         if not send_items:
             if round_deadline - float(_MONOTONIC()) <= 0:
                 _release_unsent_to_pending(

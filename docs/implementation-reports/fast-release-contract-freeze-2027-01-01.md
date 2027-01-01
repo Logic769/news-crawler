@@ -344,6 +344,6 @@
 - **news**：`news-openapi.json` SHA-256 `bcc45d40…4314b` 与 `news-schema.json` `217e924c…8ce3` **未变**（WP1 的 outbox 变更不改变现有 /v1 HTTP 合同与 SQLite schema）。
 - **news-insight OpenAPI**：51 paths / 18 schemas（原 50/18）；**additive 新增** `POST /v1/jobs/{job_id}/cancel`，无路径删除/既有路径 schema 破坏；新 SHA-256 `722b5050544f81b1c3cf4108942e87239b1bb02dc86a5f3dbf4208fd8e8e32db`。
 - **news-insight schema**：39 表 / 113 索引保持；仅 `llm_attempts` **additive 增列** `provider`、`operation`（WP3 成本账本）；新 SHA-256 `2b5fb4a34e3eb9dc872770d82a923e780a067bb89ed9e8cfe4b9c3c1ca103326`。
-- **共享 fixtures**：`shared-fixtures-sha256.json`（`7457e595…a424`）是同步前基线，其中仍记录当时 Web v1 4 个 / v2 10 个字节差异，不能单独证明修复后一致；同步后由 WP7 E15 复验权威/Web/Android 三处 `node verify.mjs` 均 exit 0 且镜像逐字节一致、无多余文件（`fast-release-wp7/results.json` E15，13 checks passed，run `post-merge-final2-20270101`），E16 Web `tests/contractV2.spec.ts` Vitest passed。
+- **共享 fixtures**：`shared-fixtures-sha256.json`（`7457e595…a424`）是同步前基线，其中仍记录当时 Web v1 4 个 / v2 10 个字节差异，不能单独证明修复后一致；同步后由 WP7 E15 复验 **contract-v2**：权威/Web/Android 三处 `node verify.mjs` 均 exit 0 且 contract-v2 镜像逐字节一致、无多余文件（`fast-release-wp7/results.json` E15，13 checks passed，run `post-merge-final2-20270101`），E16 仅运行 Web `tests/contractV2.spec.ts` 且 Vitest passed；**v1（contract/）镜像同步后未独立复验，不能据此宣称 v1 逐字节一致**。
 - **新 contracts manifest**：`41887965fb04bc3ac1f94826ec4053ff77ec71b55c4fa4b0b65a3c8cd9a17339`。
 - **兼容结论**：所有变更为 additive；新增开关默认 legacy/off（`OUTBOX_SEQ_V2=0`、`STAGE_QUEUE_MODE=off`、`*_ENGINE_MODE=legacy`）；旧字段/错误信封/分页契约保持；Web/Android 合同 fixture 未改。

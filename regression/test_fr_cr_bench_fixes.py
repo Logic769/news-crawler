@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -9,6 +10,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "fr_wp1_db_bench.py"
@@ -34,6 +37,14 @@ def _run_bench(args: list[str], work_root: str) -> subprocess.CompletedProcess[s
         timeout=120,
         env=env,
     )
+
+
+def _load_bench_module() -> Any:
+    spec = importlib.util.spec_from_file_location("fr_wp1_db_bench_under_test", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class DbBenchFixTests(unittest.TestCase):
@@ -96,6 +107,61 @@ class DbBenchFixTests(unittest.TestCase):
             self.assertIn("第 10 页", result.stderr)
             self.assertIn("--rows", result.stderr)
             self.assertEqual(list(Path(work_root).iterdir()), [])
+
+    def test_time_call_error_rate_counts_warmup_attempts(self) -> None:
+        mod = _load_bench_module()
+        calls = {"n": 0}
+
+        def flaky() -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("warmup failure")
+
+        result = mod.time_call(flaky, warmup=2, iterations=2)
+        self.assertEqual(result["errors"], 1)
+        self.assertEqual(result["samples"], 2)
+        self.assertEqual(result["attempts"], 4)
+        self.assertEqual(result["error_rate"], 0.25)
+
+    def test_batch_write_error_rate_counts_warmup_attempts(self) -> None:
+        mod = _load_bench_module()
+        orig_save = mod.news_crawler.save_article
+        calls = {"n": 0}
+
+        def flaky_save(*args: Any, **kwargs: Any) -> Any:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("injected warmup write failure")
+            return orig_save(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as work_root, mock.patch.object(
+            mod.news_crawler, "save_article", side_effect=flaky_save
+        ):
+            report = mod.run_benchmark(
+                seed=mod.DEFAULT_SEED,
+                rows_count=300,
+                legacy_rows=110,
+                iterations=1,
+                warmup=2,
+                write_rounds=2,
+                label="cr-err",
+                work_root=Path(work_root),
+            )
+            self.assertEqual(list(Path(work_root).iterdir()), [])
+        batch = report["timings_ms"]["batch_write_10"]
+        self.assertEqual(batch["errors"], 1)
+        self.assertEqual(batch["samples"], 2)
+        self.assertEqual(batch["attempts"], 4)
+        self.assertEqual(batch["error_rate"], 0.25)
+        query = report["timings_ms"]["list_default"]
+        self.assertEqual(query["samples"], 1)
+        self.assertEqual(query["attempts"], 3)
+        self.assertEqual(query["error_rate"], 0.0)
+        amp = report["write_amplification"]
+        self.assertEqual(amp["rounds_included"], 3)
+        self.assertEqual(amp["rows_written"], 30)
+        self.assertEqual(amp["outbox_rows_added"], 30)
+
 
 
 if __name__ == "__main__":

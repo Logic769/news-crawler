@@ -47,7 +47,7 @@
 | --- | ---: | --- | --- |
 | `pytest -q`（初始全量，LF 修正前） | 1 | **1101 passed, 1 failed**；失败 `tests/tools/test_check_supply_chain.py::test_repo_passes_supply_chain_check`：`SBOM wp10:requirements_lock_sha256 does not match requirements.lock`（worktree CRLF） | `wp0/insight-pytest.log` |
 | 行尾对齐 LF 后定向复测 `pytest -q tests/tools/test_check_supply_chain.py` | 1 | **9 passed, 1 failed**；`requirements_lock_sha256` 已匹配，仍失败 `SBOM wp10:model_manifest_sha256 does not match MODEL_MANIFEST.json` | `wp0/insight-supply-chain-retest.log` |
-| 修复 SBOM `model_manifest_sha256` 为 HEAD LF blob 哈希后定向复测 `pytest -q tests/tools/test_check_supply_chain.py` | 0 | **10 passed**（对提交 `735002b` 干净快照重跑） | `fast-release-baseline-evidence/insight-supply-chain-final.log`；另见 `fast-release-contract-freeze-2027-01-01.md` §11–§12 |
+| 修复 SBOM `model_manifest_sha256` 为 HEAD LF blob 哈希后定向复测 `pytest -q tests/tools/test_check_supply_chain.py` | 0 | **10 passed**（对提交 `735002b` 干净快照重跑） | `fast-release-baseline-evidence/insight-supply-chain-final.txt`；另见 `fast-release-contract-freeze-2027-01-01.md` §11–§12 |
 | 全量 `pytest -q` 二次重跑 | — | 基线阶段按 lead 收口口径未重跑；后续集成后全量见执行结果报告（1180 passed） | `wp0/insight-baseline.md` 限制说明 |
 | `ruff check app tests tools` | 0 | All checks passed | `wp0/insight-ruff.log` |
 | `mypy` | 0 | Success: 83 source files | `wp0/insight-mypy.log` |
@@ -86,8 +86,8 @@
 ## 3. 基线失败项与已处理环境问题
 
 1. **Windows 新 worktree CRLF**（已在隔离 worktree 修复并加 `.gitattributes` 固化）：系统 `core.autocrlf=true` 使 Starlette 合同 fixture 以 CRLF 检出，触发哈希测试失败。已为 news `wp9-contract*/`、insight-web `tests/fixtures/contract*/`、androidapp `app/src/test/resources/contract*/` 增加 `-text` 属性；未改 fixture 内容。
-2. **Web contract-v2 镜像漂移**（已在 WP0 修复）：Web mirror 的 10 个 v2 文件与权威字节不同（语义相等、格式不同），且 v1 有 4 个差异；已从权威 `E:\news\docs\implementation-reports\wp9-contract-v2` / `wp9-contract` 同步到 Web worktree，`verify.mjs` exit 0，`tests/contractV2.spec.ts` **64 tests passed**，全量 Vitest **41 files / 612 tests passed**。权威/Android 未改内容。
-3. **insight SBOM 哈希口径**（已在 WP0 修复）：`docs/supply-chain/insight-sbom.cdx.json` 的 `wp10:model_manifest_sha256` 从 CRLF checkout哈希 `8dccd0…` 修正为 HEAD LF blob 哈希 `79d7a1f9…`；`tests/tools/test_check_supply_chain.py` 10 passed（`fast-release-baseline-evidence/insight-supply-chain-final.log`）。
+2. **Web contract-v2 镜像漂移**（已在 WP0 修复）：Web mirror 的 10 个 v2 文件与权威字节不同（语义相等、格式不同），且 v1 有 4 个差异；已从权威 `E:\news\docs\implementation-reports\wp9-contract-v2` / `wp9-contract` 同步到 Web worktree；contract-v2 复验 `verify.mjs` exit 0、`tests/contractV2.spec.ts` **64 tests passed**、全量 Vitest **41 files / 612 tests passed**（v1 同步后未独立复验；WP7 E15 也仅覆盖 contract-v2）。权威/Android 未改内容。
+3. **insight SBOM 哈希口径**（已在 WP0 修复）：`docs/supply-chain/insight-sbom.cdx.json` 的 `wp10:model_manifest_sha256` 从 CRLF checkout哈希 `8dccd0…` 修正为 HEAD LF blob 哈希 `79d7a1f9…`；`tests/tools/test_check_supply_chain.py` 10 passed（`fast-release-baseline-evidence/insight-supply-chain-final.txt`）。
 4. **Web Playwright A09 仍失败**：114/115，登录后 `redirect=/category?cat=project_application` 停留在 `/login`；非基线环境问题，作为 WP5 待修真实失败保留。
 5. **规范 PDF 本机不可得**：有计划搜索四仓、Downloads/Documents/Desktop、`E:\newsdocker` 两层内 PDF=0（Desktop 13 个为无关课程作业）；仅存在旧派生文本 `E:\news\.local\wp0\spec-20261120-text.txt`（SHA-256 `5f4adf3a…`），不能当原文复核。既有 WP11 矩阵记录的 PDF SHA-256 `24ca1b67…078fd` 本轮未重新校验。
 
