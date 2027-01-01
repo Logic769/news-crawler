@@ -30,7 +30,7 @@
     "properties": [
       {
         "name": "wp10:constraints_sha256",
-        "value": "f26b3d8ab244b82862523ba9f710335eeac79723fbfd40be8ef4d29801f1db1a"
+        "value": "a59d06d2aeac502af1e6d0c707e4b6b2198e1e37f5aeab789b5c09716a23b391"
       },
       {
         "name": "wp10:target_platform",

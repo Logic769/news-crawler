@@ -145,7 +145,7 @@ class JobManager:
         job_id = uuid.uuid4().hex
         payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            analysis_contract.begin_immediate_with_retry(conn)
             existing = conn.execute(
                 "SELECT id FROM crawl_jobs WHERE type = ? AND payload = ? "
                 "AND status IN (?, ?) ORDER BY created_at LIMIT 1",

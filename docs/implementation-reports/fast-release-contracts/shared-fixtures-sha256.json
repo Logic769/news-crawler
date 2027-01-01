@@ -1,0 +1,1316 @@
+{
+  "authoritative": {
+    "contract_v1": {
+      "count": 27,
+      "exists": true,
+      "files": [
+        {
+          "rel": "articles-list.json",
+          "sha256": "d34e1ff8a2a4a8c99597b07db5e3d6d28bd1d9cc0fe5eccaf5cb00e4a61012d5",
+          "size": 1498
+        },
+        {
+          "rel": "error-401.json",
+          "sha256": "d1dbd2ad0cd863aa1d2404eaf2da90ff87d43eceef7a00a0e17f1509abbbcd25",
+          "size": 194
+        },
+        {
+          "rel": "error-403.json",
+          "sha256": "afca2a44e8e4cd8c98094b39f767859736a5205e8b45b789c819b5bf3366bcab",
+          "size": 164
+        },
+        {
+          "rel": "error-404-article.json",
+          "sha256": "f57b971b6267d2fa383ebd57bb8e83c78cabc2a9469c5428d6f42d8e75036f29",
+          "size": 146
+        },
+        {
+          "rel": "error-404-checklist.json",
+          "sha256": "d2576d70a798363dec0f989cfa37603fca6744b920501734f54a85c7b8c42fdd",
+          "size": 346
+        },
+        {
+          "rel": "error-409-job-not-resumable.json",
+          "sha256": "f4ea2454c1b2fd933e2ce3c62696ee87509b31330522ea52964dc9a055032531",
+          "size": 315
+        },
+        {
+          "rel": "error-409-lock.json",
+          "sha256": "a833381142250a42f90ac267621defe688109a1923a647ee64069647b7981a30",
+          "size": 167
+        },
+        {
+          "rel": "error-409-not-applicable.json",
+          "sha256": "939545f0e4149ff46b7c6e82abae5f50674bee9e896fa4e789dd11017b29c9e8",
+          "size": 182
+        },
+        {
+          "rel": "error-422-details.json",
+          "sha256": "195cb948451a7304a276a12496c3690eb85ea1c37c1c44788780dda1d5df77a1",
+          "size": 462
+        },
+        {
+          "rel": "error-422-fastapi-detail.json",
+          "sha256": "dae5e0e1bf93f1cd21bcf5c70f9a37ea85f8a3259d9ef2266b65f37523be3692",
+          "size": 382
+        },
+        {
+          "rel": "error-422-legacy-error-object.json",
+          "sha256": "cf88f11799137a1049095321e98fe23be28bea412f226855991719b2262a7e82",
+          "size": 307
+        },
+        {
+          "rel": "error-429-no-retry-after.json",
+          "sha256": "ac6b3a6706740ab028e765cfd04049f80f7ba66e573a56416b5d78ed94cbef87",
+          "size": 173
+        },
+        {
+          "rel": "error-429-retry-after.json",
+          "sha256": "8725719dd176817a0b7c29575ea319cb534f29c0b97afc4aa091f63933a242dc",
+          "size": 386
+        },
+        {
+          "rel": "error-500.json",
+          "sha256": "f8bc34ef66c16dd1648eec5f315e88ac9cb5bc9fd2bdda5510ef4d70dd3cf90b",
+          "size": 152
+        },
+        {
+          "rel": "error-503-not-retryable.json",
+          "sha256": "458663ff17d52403800cc9f5f99937983b7a1559ecc5117389c422b1df058a1f",
+          "size": 287
+        },
+        {
+          "rel": "error-503-retry-after.json",
+          "sha256": "5097ad36b9480a40ffbaf01a2338a33a77d70177b8bb8f9c2e53e876ff8f4fd2",
+          "size": 191
+        },
+        {
+          "rel": "error-msg-priority.json",
+          "sha256": "6f572ab50aaeb1d7c26801bceb46ea202e8faa71e36de4d9d791324161471153",
+          "size": 278
+        },
+        {
+          "rel": "jobs-budget-deferred.json",
+          "sha256": "db8b48abe496104e6e45ada525f3f1c05644d0b7f7fac339183156205060b98c",
+          "size": 1027
+        },
+        {
+          "rel": "jobs-cancelled.json",
+          "sha256": "d5f7ef3a79c3fa3f293b8037d251440e639136f616c3a1bd60caf98cc7ba8a73",
+          "size": 881
+        },
+        {
+          "rel": "jobs-failed.json",
+          "sha256": "166cd50347029a70c01e1a8989d8c411be446dfb968eb338beac839dbfaa08b9",
+          "size": 1034
+        },
+        {
+          "rel": "jobs-queued.json",
+          "sha256": "12994900be53886b9421f79e5d6fbd4d25ccc0042c9a8192707869e0dbe24255",
+          "size": 404
+        },
+        {
+          "rel": "jobs-running-progress.json",
+          "sha256": "847cdc6a8b892c2d48c39dcc503fcd509afff30a5435335e194ee25e6eb323da",
+          "size": 1109
+        },
+        {
+          "rel": "jobs-submit-accepted.json",
+          "sha256": "c8986d5a19af8fa88615e813af53f8dbaf008c59d0b8da46b35cca3fc60f98f2",
+          "size": 467
+        },
+        {
+          "rel": "jobs-succeeded-degraded.json",
+          "sha256": "22158bf2f87f1773e3c792f2a5185f97f8986f61fc09e9e907b2d4f25c095553",
+          "size": 1207
+        },
+        {
+          "rel": "jobs-succeeded-partial.json",
+          "sha256": "d79b600314e5fcc11b7be3f889c1cc18f0fca89222ab817ef9f34adec16cd97d",
+          "size": 1221
+        },
+        {
+          "rel": "README.md",
+          "sha256": "7835f1ee9371e18333aaeed2fcc3fb765beef031a21a8042059bdff8ac535cd9",
+          "size": 957
+        },
+        {
+          "rel": "search-keyword-truncated.json",
+          "sha256": "5168ba9e34c73e436a32c11eb087d27a9a554277b855bfa20571e5d5fa929973",
+          "size": 1444
+        }
+      ],
+      "path": "E:\\news\\docs\\implementation-reports\\wp9-contract"
+    },
+    "contract_v2": {
+      "count": 48,
+      "exists": true,
+      "files": [
+        {
+          "rel": "article-detail.json",
+          "sha256": "53239b68660886a39d688a9b39641bdfbab6fe0b1430c36b3fd91f76c47e49b4",
+          "size": 1177
+        },
+        {
+          "rel": "articles-list.json",
+          "sha256": "d0475c7a2bddc54412677141083e6e48f103be4441ff4da2d9c97f0e21b93bc0",
+          "size": 1696
+        },
+        {
+          "rel": "batch-delete-error-503.json",
+          "sha256": "a7cde5ed1ff55946a7ca12c66b6fe6c03e63186e3b9837d0c490ca278f5ae29f",
+          "size": 443
+        },
+        {
+          "rel": "batch-delete-replay.json",
+          "sha256": "cfb108a4e97a3c6d6e4f2f265cc12298a33142817ea36eb831cac916376de821",
+          "size": 907
+        },
+        {
+          "rel": "batch-delete-success.json",
+          "sha256": "858208a49541faa577387def5320b4e08d77abe8873e65ed036641ddf16125ed",
+          "size": 908
+        },
+        {
+          "rel": "error-400-msg-priority.json",
+          "sha256": "20cde8266cf58d8cff4754f2d267f112af56264c6229a7768b37d7436ca14674",
+          "size": 322
+        },
+        {
+          "rel": "error-401.json",
+          "sha256": "a2075a5707bf6edd224696cf1f15284c24197de4ab8bdbce34150d8ce48066a9",
+          "size": 363
+        },
+        {
+          "rel": "error-403.json",
+          "sha256": "67859a852d743066ce5f118eda7614a3b0befebbc6c412d0a77229dd4306edf8",
+          "size": 337
+        },
+        {
+          "rel": "error-404-article.json",
+          "sha256": "3eafc780bb1743ef900ab73bf9754e6e3cbdab10066ae95840cafaff7791a955",
+          "size": 308
+        },
+        {
+          "rel": "error-404-checklist.json",
+          "sha256": "59558e1aad5b44acb6243bf43aa1bf35f0665a03c69d7ec8f65ba8d3d81a0a82",
+          "size": 346
+        },
+        {
+          "rel": "error-404-job.json",
+          "sha256": "8887d49c6a55c26b219fba5bd8025521a6f3646ad7aed136c9fcfcae1412b7ad",
+          "size": 316
+        },
+        {
+          "rel": "error-409-idempotency-conflict.json",
+          "sha256": "bb00a52c7e67fe9689fb0f04b1eb9f75671ddd51c614b131192307e20ee941c1",
+          "size": 351
+        },
+        {
+          "rel": "error-409-job-not-resumable.json",
+          "sha256": "4ff9a1d65245190b1c132cd01a9988dc603c19711cd25d5556e3f82c25f77eba",
+          "size": 338
+        },
+        {
+          "rel": "error-409-lock.json",
+          "sha256": "bbf16995f8c5dd029bc1fb686931cb0fca35e45c17f458a5a4fcb2e22c8111f3",
+          "size": 349
+        },
+        {
+          "rel": "error-409-not-applicable.json",
+          "sha256": "8c5fe9051f59e2a07a33ae77734a515e79a73ca38f2a28522d815647d9fed292",
+          "size": 387
+        },
+        {
+          "rel": "error-422-batch-too-large.json",
+          "sha256": "506c6a772c0446ddacdb8ca0c08adbaf77cffc6116cd3d5d06376a877e64b15a",
+          "size": 434
+        },
+        {
+          "rel": "error-422-details.json",
+          "sha256": "d8a3d42f20a82ec99b94e4d344f64aef24030b228e6737ce522c0e69073d3ea7",
+          "size": 973
+        },
+        {
+          "rel": "error-422-fastapi-detail.json",
+          "sha256": "dae5e0e1bf93f1cd21bcf5c70f9a37ea85f8a3259d9ef2266b65f37523be3692",
+          "size": 382
+        },
+        {
+          "rel": "error-422-legacy-error-object.json",
+          "sha256": "cf88f11799137a1049095321e98fe23be28bea412f226855991719b2262a7e82",
+          "size": 307
+        },
+        {
+          "rel": "error-429-no-retry-after.json",
+          "sha256": "aa5cb22104faaefa19198001223e155b1b5d79851f2136597935752fbef6db76",
+          "size": 357
+        },
+        {
+          "rel": "error-429-retry-after.json",
+          "sha256": "4708b69cf63c2332a321056dfcf68815da8096cf27d23552e9d0c5b07b6c94c3",
+          "size": 461
+        },
+        {
+          "rel": "error-500.json",
+          "sha256": "5a4e524286f2c1f5c7eb3bbe62dcb4a86429d7f093737fed355a9139e02a5e3a",
+          "size": 316
+        },
+        {
+          "rel": "error-503-not-retryable.json",
+          "sha256": "cb2d7d47c5b713f3d46c73b4c913de9d6461590b0a7997c0a9d55e67326735de",
+          "size": 474
+        },
+        {
+          "rel": "error-503-retry-after.json",
+          "sha256": "4fb0ab05851bd8e2b4499004eae913e3f26b01d14f3c2eacc4344121b256747c",
+          "size": 450
+        },
+        {
+          "rel": "error-legacy-top-level-404.json",
+          "sha256": "f57b971b6267d2fa383ebd57bb8e83c78cabc2a9469c5428d6f42d8e75036f29",
+          "size": 146
+        },
+        {
+          "rel": "expectations.json",
+          "sha256": "154deb3b627d4d36e229d08aa7dd31033463605d93662baad4c0ea338cc6293b",
+          "size": 47136
+        },
+        {
+          "rel": "favorites-list.json",
+          "sha256": "325b8c3583325eba069d1a1e151cc5162700c609a35e7ded91235d53285a6fe0",
+          "size": 1157
+        },
+        {
+          "rel": "history-list.json",
+          "sha256": "fde750699e8aad3990f94d7b4e003e0def11a1e1682d4eb5c432e72d45f2d6eb",
+          "size": 1153
+        },
+        {
+          "rel": "jobs-cancelled.json",
+          "sha256": "30ca953d0be2dabf4f24c59efc5829e764abf2135bdf9f21979690df855832d8",
+          "size": 1568
+        },
+        {
+          "rel": "jobs-failed.json",
+          "sha256": "b5891c607566b9c4e983caba1fa98818fda873a7107ac23f65affde6860c21a0",
+          "size": 1623
+        },
+        {
+          "rel": "jobs-paused-budget.json",
+          "sha256": "52d9d15ecbdc97aef90b3350ee23c8c91e69f2f7f92cb3110952b8f029dcfc01",
+          "size": 1655
+        },
+        {
+          "rel": "jobs-paused-circuit.json",
+          "sha256": "e0fa31846ca3e7c93ca28e17eba3607c85d207e2663ea90fc82dde4e4f7033d9",
+          "size": 1689
+        },
+        {
+          "rel": "jobs-queued.json",
+          "sha256": "6ed1fa2ea18fddfd39b9b47a006c45db84f4e91a32dcaf04774dd24505163cb5",
+          "size": 1210
+        },
+        {
+          "rel": "jobs-running-progress.json",
+          "sha256": "a03d7d57793e6994430be41e77de38a80d5b1371d10093d74bf0f73d694ba6de",
+          "size": 1622
+        },
+        {
+          "rel": "jobs-submit-accepted.json",
+          "sha256": "8b02511f03324108c4b282f7091025ffb9b99a2244fe503cfa9cedbfd0d82c50",
+          "size": 1242
+        },
+        {
+          "rel": "jobs-submit-replay.json",
+          "sha256": "f0daa0e69363ed14af035f3fd314cc00bd9f91d7e366e58a331abb99dbf9be7d",
+          "size": 1241
+        },
+        {
+          "rel": "jobs-succeeded-degraded.json",
+          "sha256": "6e0e045a3efc236c359eacd42a370204aa3e8af310abee559d6ab4227607a234",
+          "size": 1727
+        },
+        {
+          "rel": "jobs-succeeded-partial.json",
+          "sha256": "15f26fab74fb6c863f8381a6fe7b3c7c4153c7d45a56224d0c63c87c44709ff0",
+          "size": 1741
+        },
+        {
+          "rel": "jobs-succeeded.json",
+          "sha256": "2a4dbc066e7da97bfc59f4ffbfe36e931c973c509f39606a138674692912b0da",
+          "size": 1539
+        },
+        {
+          "rel": "manifest.sha256",
+          "sha256": "5ec14584d5baacee8d6f4d58922197c2eeee1eb74628003fd927e03a3963477c",
+          "size": 4264
+        },
+        {
+          "rel": "README.md",
+          "sha256": "860b9fa9763e910c644d8807209938228096ea43c1f708874ba3a29e0131ac39",
+          "size": 42157
+        },
+        {
+          "rel": "search-hybrid-truncated.json",
+          "sha256": "274a53e4704b8e63d719159774583c186bc89986982172c3c89d70653b984aad",
+          "size": 3290
+        },
+        {
+          "rel": "search-keyword-exact.json",
+          "sha256": "cb1f9c1fca920e8ecfa76ee3007ac4dbc3892566e053eaba99ebba8b9a7b0f9b",
+          "size": 1855
+        },
+        {
+          "rel": "search-keyword-truncated.json",
+          "sha256": "83b13bfc7af785ed876ccc69da6730de3f8bcb63f9ed9219b5aeec45fe4faa15",
+          "size": 2918
+        },
+        {
+          "rel": "search-semantic-fallback.json",
+          "sha256": "e5b3d16ae4c18e0f993a04842769d917447b0817d8522ab2564c366b0ab795d5",
+          "size": 2179
+        },
+        {
+          "rel": "search-semantic-truncated.json",
+          "sha256": "341a5c5b07dba79e144a40b971fbb19afd1c3b70ddd01cbae766e4ab8e71dbcf",
+          "size": 3344
+        },
+        {
+          "rel": "search-semantic-updating-complement.json",
+          "sha256": "e381ed0e4a0c9336b75a0be1f441c6a30d6e8f764c6e5528a22bb07fde8df21b",
+          "size": 3295
+        },
+        {
+          "rel": "verify.mjs",
+          "sha256": "1414cafa99b42ca20fb844af955f84b4ecee56eeb2055dfcf464698c6d37fdbd",
+          "size": 19580
+        }
+      ],
+      "path": "E:\\news\\docs\\implementation-reports\\wp9-contract-v2"
+    },
+    "contract_v2_manifest_entries": 47
+  },
+  "comparisons": {
+    "android_contract_v1_vs_authoritative": {
+      "count": 28,
+      "differing_vs_authoritative": [],
+      "differing_vs_authoritative_manifest": [],
+      "exists": true,
+      "extra_vs_authoritative": [
+        "search-semantic-truncated.json"
+      ],
+      "mirror": "E:\\androidapp\\app\\src\\test\\resources\\contract",
+      "missing_vs_authoritative": []
+    },
+    "android_contract_v2_vs_authoritative": {
+      "count": 48,
+      "differing_vs_authoritative": [],
+      "differing_vs_authoritative_manifest": [],
+      "exists": true,
+      "extra_vs_authoritative": [],
+      "mirror": "E:\\androidapp\\app\\src\\test\\resources\\contract-v2",
+      "missing_vs_authoritative": []
+    },
+    "web_contract_v1_vs_authoritative": {
+      "count": 27,
+      "differing_vs_authoritative": [
+        "error-422-details.json",
+        "error-422-fastapi-detail.json",
+        "jobs-succeeded-degraded.json",
+        "search-keyword-truncated.json"
+      ],
+      "differing_vs_authoritative_manifest": [],
+      "exists": true,
+      "extra_vs_authoritative": [],
+      "mirror": "E:\\insight-web\\tests\\fixtures\\contract",
+      "missing_vs_authoritative": []
+    },
+    "web_contract_v2_vs_authoritative": {
+      "count": 48,
+      "differing_vs_authoritative": [
+        "error-422-details.json",
+        "error-422-fastapi-detail.json",
+        "expectations.json",
+        "jobs-succeeded-degraded.json",
+        "search-hybrid-truncated.json",
+        "search-keyword-exact.json",
+        "search-keyword-truncated.json",
+        "search-semantic-fallback.json",
+        "search-semantic-truncated.json",
+        "search-semantic-updating-complement.json"
+      ],
+      "differing_vs_authoritative_manifest": [
+        "error-422-details.json",
+        "error-422-fastapi-detail.json",
+        "expectations.json",
+        "jobs-succeeded-degraded.json",
+        "search-hybrid-truncated.json",
+        "search-keyword-exact.json",
+        "search-keyword-truncated.json",
+        "search-semantic-fallback.json",
+        "search-semantic-truncated.json",
+        "search-semantic-updating-complement.json"
+      ],
+      "exists": true,
+      "extra_vs_authoritative": [],
+      "mirror": "E:\\insight-web\\tests\\fixtures\\contract-v2",
+      "missing_vs_authoritative": []
+    }
+  },
+  "shared_fixtures": {
+    "android_docs_api": {
+      "count": 1,
+      "exists": true,
+      "files": [
+        {
+          "rel": "api-contract.md",
+          "sha256": "83169d92a220f57089ad23f4f8fd39ef7cc520f654a16fa1da0d9a9407db3e8d",
+          "size": 16222
+        }
+      ],
+      "path": "E:\\androidapp\\docs\\api"
+    },
+    "android_test_resources": {
+      "count": 76,
+      "exists": true,
+      "files": [
+        {
+          "rel": "contract/articles-list.json",
+          "sha256": "d34e1ff8a2a4a8c99597b07db5e3d6d28bd1d9cc0fe5eccaf5cb00e4a61012d5",
+          "size": 1498
+        },
+        {
+          "rel": "contract/error-401.json",
+          "sha256": "d1dbd2ad0cd863aa1d2404eaf2da90ff87d43eceef7a00a0e17f1509abbbcd25",
+          "size": 194
+        },
+        {
+          "rel": "contract/error-403.json",
+          "sha256": "afca2a44e8e4cd8c98094b39f767859736a5205e8b45b789c819b5bf3366bcab",
+          "size": 164
+        },
+        {
+          "rel": "contract/error-404-article.json",
+          "sha256": "f57b971b6267d2fa383ebd57bb8e83c78cabc2a9469c5428d6f42d8e75036f29",
+          "size": 146
+        },
+        {
+          "rel": "contract/error-404-checklist.json",
+          "sha256": "d2576d70a798363dec0f989cfa37603fca6744b920501734f54a85c7b8c42fdd",
+          "size": 346
+        },
+        {
+          "rel": "contract/error-409-job-not-resumable.json",
+          "sha256": "f4ea2454c1b2fd933e2ce3c62696ee87509b31330522ea52964dc9a055032531",
+          "size": 315
+        },
+        {
+          "rel": "contract/error-409-lock.json",
+          "sha256": "a833381142250a42f90ac267621defe688109a1923a647ee64069647b7981a30",
+          "size": 167
+        },
+        {
+          "rel": "contract/error-409-not-applicable.json",
+          "sha256": "939545f0e4149ff46b7c6e82abae5f50674bee9e896fa4e789dd11017b29c9e8",
+          "size": 182
+        },
+        {
+          "rel": "contract/error-422-details.json",
+          "sha256": "195cb948451a7304a276a12496c3690eb85ea1c37c1c44788780dda1d5df77a1",
+          "size": 462
+        },
+        {
+          "rel": "contract/error-422-fastapi-detail.json",
+          "sha256": "dae5e0e1bf93f1cd21bcf5c70f9a37ea85f8a3259d9ef2266b65f37523be3692",
+          "size": 382
+        },
+        {
+          "rel": "contract/error-422-legacy-error-object.json",
+          "sha256": "cf88f11799137a1049095321e98fe23be28bea412f226855991719b2262a7e82",
+          "size": 307
+        },
+        {
+          "rel": "contract/error-429-no-retry-after.json",
+          "sha256": "ac6b3a6706740ab028e765cfd04049f80f7ba66e573a56416b5d78ed94cbef87",
+          "size": 173
+        },
+        {
+          "rel": "contract/error-429-retry-after.json",
+          "sha256": "8725719dd176817a0b7c29575ea319cb534f29c0b97afc4aa091f63933a242dc",
+          "size": 386
+        },
+        {
+          "rel": "contract/error-500.json",
+          "sha256": "f8bc34ef66c16dd1648eec5f315e88ac9cb5bc9fd2bdda5510ef4d70dd3cf90b",
+          "size": 152
+        },
+        {
+          "rel": "contract/error-503-not-retryable.json",
+          "sha256": "458663ff17d52403800cc9f5f99937983b7a1559ecc5117389c422b1df058a1f",
+          "size": 287
+        },
+        {
+          "rel": "contract/error-503-retry-after.json",
+          "sha256": "5097ad36b9480a40ffbaf01a2338a33a77d70177b8bb8f9c2e53e876ff8f4fd2",
+          "size": 191
+        },
+        {
+          "rel": "contract/error-msg-priority.json",
+          "sha256": "6f572ab50aaeb1d7c26801bceb46ea202e8faa71e36de4d9d791324161471153",
+          "size": 278
+        },
+        {
+          "rel": "contract/jobs-budget-deferred.json",
+          "sha256": "db8b48abe496104e6e45ada525f3f1c05644d0b7f7fac339183156205060b98c",
+          "size": 1027
+        },
+        {
+          "rel": "contract/jobs-cancelled.json",
+          "sha256": "d5f7ef3a79c3fa3f293b8037d251440e639136f616c3a1bd60caf98cc7ba8a73",
+          "size": 881
+        },
+        {
+          "rel": "contract/jobs-failed.json",
+          "sha256": "166cd50347029a70c01e1a8989d8c411be446dfb968eb338beac839dbfaa08b9",
+          "size": 1034
+        },
+        {
+          "rel": "contract/jobs-queued.json",
+          "sha256": "12994900be53886b9421f79e5d6fbd4d25ccc0042c9a8192707869e0dbe24255",
+          "size": 404
+        },
+        {
+          "rel": "contract/jobs-running-progress.json",
+          "sha256": "847cdc6a8b892c2d48c39dcc503fcd509afff30a5435335e194ee25e6eb323da",
+          "size": 1109
+        },
+        {
+          "rel": "contract/jobs-submit-accepted.json",
+          "sha256": "c8986d5a19af8fa88615e813af53f8dbaf008c59d0b8da46b35cca3fc60f98f2",
+          "size": 467
+        },
+        {
+          "rel": "contract/jobs-succeeded-degraded.json",
+          "sha256": "22158bf2f87f1773e3c792f2a5185f97f8986f61fc09e9e907b2d4f25c095553",
+          "size": 1207
+        },
+        {
+          "rel": "contract/jobs-succeeded-partial.json",
+          "sha256": "d79b600314e5fcc11b7be3f889c1cc18f0fca89222ab817ef9f34adec16cd97d",
+          "size": 1221
+        },
+        {
+          "rel": "contract/README.md",
+          "sha256": "7835f1ee9371e18333aaeed2fcc3fb765beef031a21a8042059bdff8ac535cd9",
+          "size": 957
+        },
+        {
+          "rel": "contract/search-keyword-truncated.json",
+          "sha256": "5168ba9e34c73e436a32c11eb087d27a9a554277b855bfa20571e5d5fa929973",
+          "size": 1444
+        },
+        {
+          "rel": "contract/search-semantic-truncated.json",
+          "sha256": "8c3cbb6fd957327096ad9ed7bd10d9314f851c6634c7b1b0520ef2970713451d",
+          "size": 2541
+        },
+        {
+          "rel": "contract-v2/article-detail.json",
+          "sha256": "53239b68660886a39d688a9b39641bdfbab6fe0b1430c36b3fd91f76c47e49b4",
+          "size": 1177
+        },
+        {
+          "rel": "contract-v2/articles-list.json",
+          "sha256": "d0475c7a2bddc54412677141083e6e48f103be4441ff4da2d9c97f0e21b93bc0",
+          "size": 1696
+        },
+        {
+          "rel": "contract-v2/batch-delete-error-503.json",
+          "sha256": "a7cde5ed1ff55946a7ca12c66b6fe6c03e63186e3b9837d0c490ca278f5ae29f",
+          "size": 443
+        },
+        {
+          "rel": "contract-v2/batch-delete-replay.json",
+          "sha256": "cfb108a4e97a3c6d6e4f2f265cc12298a33142817ea36eb831cac916376de821",
+          "size": 907
+        },
+        {
+          "rel": "contract-v2/batch-delete-success.json",
+          "sha256": "858208a49541faa577387def5320b4e08d77abe8873e65ed036641ddf16125ed",
+          "size": 908
+        },
+        {
+          "rel": "contract-v2/error-400-msg-priority.json",
+          "sha256": "20cde8266cf58d8cff4754f2d267f112af56264c6229a7768b37d7436ca14674",
+          "size": 322
+        },
+        {
+          "rel": "contract-v2/error-401.json",
+          "sha256": "a2075a5707bf6edd224696cf1f15284c24197de4ab8bdbce34150d8ce48066a9",
+          "size": 363
+        },
+        {
+          "rel": "contract-v2/error-403.json",
+          "sha256": "67859a852d743066ce5f118eda7614a3b0befebbc6c412d0a77229dd4306edf8",
+          "size": 337
+        },
+        {
+          "rel": "contract-v2/error-404-article.json",
+          "sha256": "3eafc780bb1743ef900ab73bf9754e6e3cbdab10066ae95840cafaff7791a955",
+          "size": 308
+        },
+        {
+          "rel": "contract-v2/error-404-checklist.json",
+          "sha256": "59558e1aad5b44acb6243bf43aa1bf35f0665a03c69d7ec8f65ba8d3d81a0a82",
+          "size": 346
+        },
+        {
+          "rel": "contract-v2/error-404-job.json",
+          "sha256": "8887d49c6a55c26b219fba5bd8025521a6f3646ad7aed136c9fcfcae1412b7ad",
+          "size": 316
+        },
+        {
+          "rel": "contract-v2/error-409-idempotency-conflict.json",
+          "sha256": "bb00a52c7e67fe9689fb0f04b1eb9f75671ddd51c614b131192307e20ee941c1",
+          "size": 351
+        },
+        {
+          "rel": "contract-v2/error-409-job-not-resumable.json",
+          "sha256": "4ff9a1d65245190b1c132cd01a9988dc603c19711cd25d5556e3f82c25f77eba",
+          "size": 338
+        },
+        {
+          "rel": "contract-v2/error-409-lock.json",
+          "sha256": "bbf16995f8c5dd029bc1fb686931cb0fca35e45c17f458a5a4fcb2e22c8111f3",
+          "size": 349
+        },
+        {
+          "rel": "contract-v2/error-409-not-applicable.json",
+          "sha256": "8c5fe9051f59e2a07a33ae77734a515e79a73ca38f2a28522d815647d9fed292",
+          "size": 387
+        },
+        {
+          "rel": "contract-v2/error-422-batch-too-large.json",
+          "sha256": "506c6a772c0446ddacdb8ca0c08adbaf77cffc6116cd3d5d06376a877e64b15a",
+          "size": 434
+        },
+        {
+          "rel": "contract-v2/error-422-details.json",
+          "sha256": "d8a3d42f20a82ec99b94e4d344f64aef24030b228e6737ce522c0e69073d3ea7",
+          "size": 973
+        },
+        {
+          "rel": "contract-v2/error-422-fastapi-detail.json",
+          "sha256": "dae5e0e1bf93f1cd21bcf5c70f9a37ea85f8a3259d9ef2266b65f37523be3692",
+          "size": 382
+        },
+        {
+          "rel": "contract-v2/error-422-legacy-error-object.json",
+          "sha256": "cf88f11799137a1049095321e98fe23be28bea412f226855991719b2262a7e82",
+          "size": 307
+        },
+        {
+          "rel": "contract-v2/error-429-no-retry-after.json",
+          "sha256": "aa5cb22104faaefa19198001223e155b1b5d79851f2136597935752fbef6db76",
+          "size": 357
+        },
+        {
+          "rel": "contract-v2/error-429-retry-after.json",
+          "sha256": "4708b69cf63c2332a321056dfcf68815da8096cf27d23552e9d0c5b07b6c94c3",
+          "size": 461
+        },
+        {
+          "rel": "contract-v2/error-500.json",
+          "sha256": "5a4e524286f2c1f5c7eb3bbe62dcb4a86429d7f093737fed355a9139e02a5e3a",
+          "size": 316
+        },
+        {
+          "rel": "contract-v2/error-503-not-retryable.json",
+          "sha256": "cb2d7d47c5b713f3d46c73b4c913de9d6461590b0a7997c0a9d55e67326735de",
+          "size": 474
+        },
+        {
+          "rel": "contract-v2/error-503-retry-after.json",
+          "sha256": "4fb0ab05851bd8e2b4499004eae913e3f26b01d14f3c2eacc4344121b256747c",
+          "size": 450
+        },
+        {
+          "rel": "contract-v2/error-legacy-top-level-404.json",
+          "sha256": "f57b971b6267d2fa383ebd57bb8e83c78cabc2a9469c5428d6f42d8e75036f29",
+          "size": 146
+        },
+        {
+          "rel": "contract-v2/expectations.json",
+          "sha256": "154deb3b627d4d36e229d08aa7dd31033463605d93662baad4c0ea338cc6293b",
+          "size": 47136
+        },
+        {
+          "rel": "contract-v2/favorites-list.json",
+          "sha256": "325b8c3583325eba069d1a1e151cc5162700c609a35e7ded91235d53285a6fe0",
+          "size": 1157
+        },
+        {
+          "rel": "contract-v2/history-list.json",
+          "sha256": "fde750699e8aad3990f94d7b4e003e0def11a1e1682d4eb5c432e72d45f2d6eb",
+          "size": 1153
+        },
+        {
+          "rel": "contract-v2/jobs-cancelled.json",
+          "sha256": "30ca953d0be2dabf4f24c59efc5829e764abf2135bdf9f21979690df855832d8",
+          "size": 1568
+        },
+        {
+          "rel": "contract-v2/jobs-failed.json",
+          "sha256": "b5891c607566b9c4e983caba1fa98818fda873a7107ac23f65affde6860c21a0",
+          "size": 1623
+        },
+        {
+          "rel": "contract-v2/jobs-paused-budget.json",
+          "sha256": "52d9d15ecbdc97aef90b3350ee23c8c91e69f2f7f92cb3110952b8f029dcfc01",
+          "size": 1655
+        },
+        {
+          "rel": "contract-v2/jobs-paused-circuit.json",
+          "sha256": "e0fa31846ca3e7c93ca28e17eba3607c85d207e2663ea90fc82dde4e4f7033d9",
+          "size": 1689
+        },
+        {
+          "rel": "contract-v2/jobs-queued.json",
+          "sha256": "6ed1fa2ea18fddfd39b9b47a006c45db84f4e91a32dcaf04774dd24505163cb5",
+          "size": 1210
+        },
+        {
+          "rel": "contract-v2/jobs-running-progress.json",
+          "sha256": "a03d7d57793e6994430be41e77de38a80d5b1371d10093d74bf0f73d694ba6de",
+          "size": 1622
+        },
+        {
+          "rel": "contract-v2/jobs-submit-accepted.json",
+          "sha256": "8b02511f03324108c4b282f7091025ffb9b99a2244fe503cfa9cedbfd0d82c50",
+          "size": 1242
+        },
+        {
+          "rel": "contract-v2/jobs-submit-replay.json",
+          "sha256": "f0daa0e69363ed14af035f3fd314cc00bd9f91d7e366e58a331abb99dbf9be7d",
+          "size": 1241
+        },
+        {
+          "rel": "contract-v2/jobs-succeeded-degraded.json",
+          "sha256": "6e0e045a3efc236c359eacd42a370204aa3e8af310abee559d6ab4227607a234",
+          "size": 1727
+        },
+        {
+          "rel": "contract-v2/jobs-succeeded-partial.json",
+          "sha256": "15f26fab74fb6c863f8381a6fe7b3c7c4153c7d45a56224d0c63c87c44709ff0",
+          "size": 1741
+        },
+        {
+          "rel": "contract-v2/jobs-succeeded.json",
+          "sha256": "2a4dbc066e7da97bfc59f4ffbfe36e931c973c509f39606a138674692912b0da",
+          "size": 1539
+        },
+        {
+          "rel": "contract-v2/manifest.sha256",
+          "sha256": "5ec14584d5baacee8d6f4d58922197c2eeee1eb74628003fd927e03a3963477c",
+          "size": 4264
+        },
+        {
+          "rel": "contract-v2/README.md",
+          "sha256": "860b9fa9763e910c644d8807209938228096ea43c1f708874ba3a29e0131ac39",
+          "size": 42157
+        },
+        {
+          "rel": "contract-v2/search-hybrid-truncated.json",
+          "sha256": "274a53e4704b8e63d719159774583c186bc89986982172c3c89d70653b984aad",
+          "size": 3290
+        },
+        {
+          "rel": "contract-v2/search-keyword-exact.json",
+          "sha256": "cb1f9c1fca920e8ecfa76ee3007ac4dbc3892566e053eaba99ebba8b9a7b0f9b",
+          "size": 1855
+        },
+        {
+          "rel": "contract-v2/search-keyword-truncated.json",
+          "sha256": "83b13bfc7af785ed876ccc69da6730de3f8bcb63f9ed9219b5aeec45fe4faa15",
+          "size": 2918
+        },
+        {
+          "rel": "contract-v2/search-semantic-fallback.json",
+          "sha256": "e5b3d16ae4c18e0f993a04842769d917447b0817d8522ab2564c366b0ab795d5",
+          "size": 2179
+        },
+        {
+          "rel": "contract-v2/search-semantic-truncated.json",
+          "sha256": "341a5c5b07dba79e144a40b971fbb19afd1c3b70ddd01cbae766e4ab8e71dbcf",
+          "size": 3344
+        },
+        {
+          "rel": "contract-v2/search-semantic-updating-complement.json",
+          "sha256": "e381ed0e4a0c9336b75a0be1f441c6a30d6e8f764c6e5528a22bb07fde8df21b",
+          "size": 3295
+        },
+        {
+          "rel": "contract-v2/verify.mjs",
+          "sha256": "1414cafa99b42ca20fb844af955f84b4ecee56eeb2055dfcf464698c6d37fdbd",
+          "size": 19580
+        }
+      ],
+      "path": "E:\\androidapp\\app\\src\\test\\resources"
+    },
+    "news_insight_fixtures": {
+      "count": 10,
+      "exists": true,
+      "files": [
+        {
+          "rel": "articles.json",
+          "sha256": "61881426f13ea3f3c359c33e1e65b168551ec6fa0aff2fa207395c8bc5c7c97d",
+          "size": 9520
+        },
+        {
+          "rel": "eval/arbitration.template.json",
+          "sha256": "a6002d286832ee193b595544e3a8be03b71c6ad80eab994b7cc4c0b64887f5fa",
+          "size": 732
+        },
+        {
+          "rel": "eval/label-schema.template.json",
+          "sha256": "3b27774a0ebeab740c5a0a425c288a9380b601fdd96fd79484ee5ab750ef74ed",
+          "size": 29774
+        },
+        {
+          "rel": "eval/local-model-admission.example.json",
+          "sha256": "3c47c0c5da41f8f4f003624006c87fa55fc00195faff77ac292b33df8aeed764",
+          "size": 1920
+        },
+        {
+          "rel": "eval/manifest.example.jsonl",
+          "sha256": "76e72c19eab067e418c1e2d51e79260b0d84cef30fe66ea9fce3717315f2915d",
+          "size": 3702
+        },
+        {
+          "rel": "eval/README.md",
+          "sha256": "78c05842548e85aed386d57c31ba579ca9c016b2f77041d51e47650942a8724a",
+          "size": 12409
+        },
+        {
+          "rel": "eval/schema.json",
+          "sha256": "deba89f43dfae409f28f6c19b498eae5c6407c5a03314998ce3efb96d90da000",
+          "size": 11518
+        },
+        {
+          "rel": "eval/wp1-annotation-guide.md",
+          "sha256": "21027b5893adcf4f61970854764ca5c8839a6682871fbbe7501d70a7aee20585",
+          "size": 10692
+        },
+        {
+          "rel": "eval/wp1-gold-manifest.jsonl",
+          "sha256": "d1a0a5376005dde8815c0ab939514bae1744c93deda234ef6ff025349efe7228",
+          "size": 381636
+        },
+        {
+          "rel": "eval/wp1-gold-summary.json",
+          "sha256": "5cb4603130ad93fbaae15b6622437d28d503141449f6da71d450fd6569f30319",
+          "size": 21015
+        }
+      ],
+      "path": "E:\\news-insight\\fixtures"
+    },
+    "web_tests_fixtures": {
+      "count": 78,
+      "exists": true,
+      "files": [
+        {
+          "rel": "contract/articles-list.json",
+          "sha256": "d34e1ff8a2a4a8c99597b07db5e3d6d28bd1d9cc0fe5eccaf5cb00e4a61012d5",
+          "size": 1498
+        },
+        {
+          "rel": "contract/error-401.json",
+          "sha256": "d1dbd2ad0cd863aa1d2404eaf2da90ff87d43eceef7a00a0e17f1509abbbcd25",
+          "size": 194
+        },
+        {
+          "rel": "contract/error-403.json",
+          "sha256": "afca2a44e8e4cd8c98094b39f767859736a5205e8b45b789c819b5bf3366bcab",
+          "size": 164
+        },
+        {
+          "rel": "contract/error-404-article.json",
+          "sha256": "f57b971b6267d2fa383ebd57bb8e83c78cabc2a9469c5428d6f42d8e75036f29",
+          "size": 146
+        },
+        {
+          "rel": "contract/error-404-checklist.json",
+          "sha256": "d2576d70a798363dec0f989cfa37603fca6744b920501734f54a85c7b8c42fdd",
+          "size": 346
+        },
+        {
+          "rel": "contract/error-409-job-not-resumable.json",
+          "sha256": "f4ea2454c1b2fd933e2ce3c62696ee87509b31330522ea52964dc9a055032531",
+          "size": 315
+        },
+        {
+          "rel": "contract/error-409-lock.json",
+          "sha256": "a833381142250a42f90ac267621defe688109a1923a647ee64069647b7981a30",
+          "size": 167
+        },
+        {
+          "rel": "contract/error-409-not-applicable.json",
+          "sha256": "939545f0e4149ff46b7c6e82abae5f50674bee9e896fa4e789dd11017b29c9e8",
+          "size": 182
+        },
+        {
+          "rel": "contract/error-422-details.json",
+          "sha256": "34107235fc22f82c3789e7712a3b361180c89ab3e7a038313c65832e623b9d84",
+          "size": 402
+        },
+        {
+          "rel": "contract/error-422-fastapi-detail.json",
+          "sha256": "e281dc670cdeae3dd0000e4d44087a714b83dcdef960f07f10f3f4dd727917da",
+          "size": 322
+        },
+        {
+          "rel": "contract/error-422-legacy-error-object.json",
+          "sha256": "cf88f11799137a1049095321e98fe23be28bea412f226855991719b2262a7e82",
+          "size": 307
+        },
+        {
+          "rel": "contract/error-429-no-retry-after.json",
+          "sha256": "ac6b3a6706740ab028e765cfd04049f80f7ba66e573a56416b5d78ed94cbef87",
+          "size": 173
+        },
+        {
+          "rel": "contract/error-429-retry-after.json",
+          "sha256": "8725719dd176817a0b7c29575ea319cb534f29c0b97afc4aa091f63933a242dc",
+          "size": 386
+        },
+        {
+          "rel": "contract/error-500.json",
+          "sha256": "f8bc34ef66c16dd1648eec5f315e88ac9cb5bc9fd2bdda5510ef4d70dd3cf90b",
+          "size": 152
+        },
+        {
+          "rel": "contract/error-503-not-retryable.json",
+          "sha256": "458663ff17d52403800cc9f5f99937983b7a1559ecc5117389c422b1df058a1f",
+          "size": 287
+        },
+        {
+          "rel": "contract/error-503-retry-after.json",
+          "sha256": "5097ad36b9480a40ffbaf01a2338a33a77d70177b8bb8f9c2e53e876ff8f4fd2",
+          "size": 191
+        },
+        {
+          "rel": "contract/error-msg-priority.json",
+          "sha256": "6f572ab50aaeb1d7c26801bceb46ea202e8faa71e36de4d9d791324161471153",
+          "size": 278
+        },
+        {
+          "rel": "contract/jobs-budget-deferred.json",
+          "sha256": "db8b48abe496104e6e45ada525f3f1c05644d0b7f7fac339183156205060b98c",
+          "size": 1027
+        },
+        {
+          "rel": "contract/jobs-cancelled.json",
+          "sha256": "d5f7ef3a79c3fa3f293b8037d251440e639136f616c3a1bd60caf98cc7ba8a73",
+          "size": 881
+        },
+        {
+          "rel": "contract/jobs-failed.json",
+          "sha256": "166cd50347029a70c01e1a8989d8c411be446dfb968eb338beac839dbfaa08b9",
+          "size": 1034
+        },
+        {
+          "rel": "contract/jobs-queued.json",
+          "sha256": "12994900be53886b9421f79e5d6fbd4d25ccc0042c9a8192707869e0dbe24255",
+          "size": 404
+        },
+        {
+          "rel": "contract/jobs-running-progress.json",
+          "sha256": "847cdc6a8b892c2d48c39dcc503fcd509afff30a5435335e194ee25e6eb323da",
+          "size": 1109
+        },
+        {
+          "rel": "contract/jobs-submit-accepted.json",
+          "sha256": "c8986d5a19af8fa88615e813af53f8dbaf008c59d0b8da46b35cca3fc60f98f2",
+          "size": 467
+        },
+        {
+          "rel": "contract/jobs-succeeded-degraded.json",
+          "sha256": "a1c4d6f7217332a08784ad0324582d8b9a8c71a7448ec76e8900d75464c8a3e7",
+          "size": 1191
+        },
+        {
+          "rel": "contract/jobs-succeeded-partial.json",
+          "sha256": "d79b600314e5fcc11b7be3f889c1cc18f0fca89222ab817ef9f34adec16cd97d",
+          "size": 1221
+        },
+        {
+          "rel": "contract/README.md",
+          "sha256": "7835f1ee9371e18333aaeed2fcc3fb765beef031a21a8042059bdff8ac535cd9",
+          "size": 957
+        },
+        {
+          "rel": "contract/search-keyword-truncated.json",
+          "sha256": "652d150668f94d3027f35d1cf5ec9f9c4b52db46a4b66ac7b289fac31e7dd928",
+          "size": 1356
+        },
+        {
+          "rel": "contract-v2/article-detail.json",
+          "sha256": "53239b68660886a39d688a9b39641bdfbab6fe0b1430c36b3fd91f76c47e49b4",
+          "size": 1177
+        },
+        {
+          "rel": "contract-v2/articles-list.json",
+          "sha256": "d0475c7a2bddc54412677141083e6e48f103be4441ff4da2d9c97f0e21b93bc0",
+          "size": 1696
+        },
+        {
+          "rel": "contract-v2/batch-delete-error-503.json",
+          "sha256": "a7cde5ed1ff55946a7ca12c66b6fe6c03e63186e3b9837d0c490ca278f5ae29f",
+          "size": 443
+        },
+        {
+          "rel": "contract-v2/batch-delete-replay.json",
+          "sha256": "cfb108a4e97a3c6d6e4f2f265cc12298a33142817ea36eb831cac916376de821",
+          "size": 907
+        },
+        {
+          "rel": "contract-v2/batch-delete-success.json",
+          "sha256": "858208a49541faa577387def5320b4e08d77abe8873e65ed036641ddf16125ed",
+          "size": 908
+        },
+        {
+          "rel": "contract-v2/error-400-msg-priority.json",
+          "sha256": "20cde8266cf58d8cff4754f2d267f112af56264c6229a7768b37d7436ca14674",
+          "size": 322
+        },
+        {
+          "rel": "contract-v2/error-401.json",
+          "sha256": "a2075a5707bf6edd224696cf1f15284c24197de4ab8bdbce34150d8ce48066a9",
+          "size": 363
+        },
+        {
+          "rel": "contract-v2/error-403.json",
+          "sha256": "67859a852d743066ce5f118eda7614a3b0befebbc6c412d0a77229dd4306edf8",
+          "size": 337
+        },
+        {
+          "rel": "contract-v2/error-404-article.json",
+          "sha256": "3eafc780bb1743ef900ab73bf9754e6e3cbdab10066ae95840cafaff7791a955",
+          "size": 308
+        },
+        {
+          "rel": "contract-v2/error-404-checklist.json",
+          "sha256": "59558e1aad5b44acb6243bf43aa1bf35f0665a03c69d7ec8f65ba8d3d81a0a82",
+          "size": 346
+        },
+        {
+          "rel": "contract-v2/error-404-job.json",
+          "sha256": "8887d49c6a55c26b219fba5bd8025521a6f3646ad7aed136c9fcfcae1412b7ad",
+          "size": 316
+        },
+        {
+          "rel": "contract-v2/error-409-idempotency-conflict.json",
+          "sha256": "bb00a52c7e67fe9689fb0f04b1eb9f75671ddd51c614b131192307e20ee941c1",
+          "size": 351
+        },
+        {
+          "rel": "contract-v2/error-409-job-not-resumable.json",
+          "sha256": "4ff9a1d65245190b1c132cd01a9988dc603c19711cd25d5556e3f82c25f77eba",
+          "size": 338
+        },
+        {
+          "rel": "contract-v2/error-409-lock.json",
+          "sha256": "bbf16995f8c5dd029bc1fb686931cb0fca35e45c17f458a5a4fcb2e22c8111f3",
+          "size": 349
+        },
+        {
+          "rel": "contract-v2/error-409-not-applicable.json",
+          "sha256": "8c5fe9051f59e2a07a33ae77734a515e79a73ca38f2a28522d815647d9fed292",
+          "size": 387
+        },
+        {
+          "rel": "contract-v2/error-422-batch-too-large.json",
+          "sha256": "506c6a772c0446ddacdb8ca0c08adbaf77cffc6116cd3d5d06376a877e64b15a",
+          "size": 434
+        },
+        {
+          "rel": "contract-v2/error-422-details.json",
+          "sha256": "67862c22bb00c7b3ae06dafc47ad40fd92f5f320fe29a8133545492431e9d926",
+          "size": 841
+        },
+        {
+          "rel": "contract-v2/error-422-fastapi-detail.json",
+          "sha256": "e281dc670cdeae3dd0000e4d44087a714b83dcdef960f07f10f3f4dd727917da",
+          "size": 322
+        },
+        {
+          "rel": "contract-v2/error-422-legacy-error-object.json",
+          "sha256": "cf88f11799137a1049095321e98fe23be28bea412f226855991719b2262a7e82",
+          "size": 307
+        },
+        {
+          "rel": "contract-v2/error-429-no-retry-after.json",
+          "sha256": "aa5cb22104faaefa19198001223e155b1b5d79851f2136597935752fbef6db76",
+          "size": 357
+        },
+        {
+          "rel": "contract-v2/error-429-retry-after.json",
+          "sha256": "4708b69cf63c2332a321056dfcf68815da8096cf27d23552e9d0c5b07b6c94c3",
+          "size": 461
+        },
+        {
+          "rel": "contract-v2/error-500.json",
+          "sha256": "5a4e524286f2c1f5c7eb3bbe62dcb4a86429d7f093737fed355a9139e02a5e3a",
+          "size": 316
+        },
+        {
+          "rel": "contract-v2/error-503-not-retryable.json",
+          "sha256": "cb2d7d47c5b713f3d46c73b4c913de9d6461590b0a7997c0a9d55e67326735de",
+          "size": 474
+        },
+        {
+          "rel": "contract-v2/error-503-retry-after.json",
+          "sha256": "4fb0ab05851bd8e2b4499004eae913e3f26b01d14f3c2eacc4344121b256747c",
+          "size": 450
+        },
+        {
+          "rel": "contract-v2/error-legacy-top-level-404.json",
+          "sha256": "f57b971b6267d2fa383ebd57bb8e83c78cabc2a9469c5428d6f42d8e75036f29",
+          "size": 146
+        },
+        {
+          "rel": "contract-v2/expectations.json",
+          "sha256": "05e3fd159879f66b0f411f3cd482074eeae0ec20cd26a7ca38c593aaabb13b01",
+          "size": 46418
+        },
+        {
+          "rel": "contract-v2/favorites-list.json",
+          "sha256": "325b8c3583325eba069d1a1e151cc5162700c609a35e7ded91235d53285a6fe0",
+          "size": 1157
+        },
+        {
+          "rel": "contract-v2/history-list.json",
+          "sha256": "fde750699e8aad3990f94d7b4e003e0def11a1e1682d4eb5c432e72d45f2d6eb",
+          "size": 1153
+        },
+        {
+          "rel": "contract-v2/jobs-cancelled.json",
+          "sha256": "30ca953d0be2dabf4f24c59efc5829e764abf2135bdf9f21979690df855832d8",
+          "size": 1568
+        },
+        {
+          "rel": "contract-v2/jobs-failed.json",
+          "sha256": "b5891c607566b9c4e983caba1fa98818fda873a7107ac23f65affde6860c21a0",
+          "size": 1623
+        },
+        {
+          "rel": "contract-v2/jobs-paused-budget.json",
+          "sha256": "52d9d15ecbdc97aef90b3350ee23c8c91e69f2f7f92cb3110952b8f029dcfc01",
+          "size": 1655
+        },
+        {
+          "rel": "contract-v2/jobs-paused-circuit.json",
+          "sha256": "e0fa31846ca3e7c93ca28e17eba3607c85d207e2663ea90fc82dde4e4f7033d9",
+          "size": 1689
+        },
+        {
+          "rel": "contract-v2/jobs-queued.json",
+          "sha256": "6ed1fa2ea18fddfd39b9b47a006c45db84f4e91a32dcaf04774dd24505163cb5",
+          "size": 1210
+        },
+        {
+          "rel": "contract-v2/jobs-running-progress.json",
+          "sha256": "a03d7d57793e6994430be41e77de38a80d5b1371d10093d74bf0f73d694ba6de",
+          "size": 1622
+        },
+        {
+          "rel": "contract-v2/jobs-submit-accepted.json",
+          "sha256": "8b02511f03324108c4b282f7091025ffb9b99a2244fe503cfa9cedbfd0d82c50",
+          "size": 1242
+        },
+        {
+          "rel": "contract-v2/jobs-submit-replay.json",
+          "sha256": "f0daa0e69363ed14af035f3fd314cc00bd9f91d7e366e58a331abb99dbf9be7d",
+          "size": 1241
+        },
+        {
+          "rel": "contract-v2/jobs-succeeded-degraded.json",
+          "sha256": "466f32c0367a20dda0526c5d28be260957f1a86d0ff381d9478680f736176f28",
+          "size": 1711
+        },
+        {
+          "rel": "contract-v2/jobs-succeeded-partial.json",
+          "sha256": "15f26fab74fb6c863f8381a6fe7b3c7c4153c7d45a56224d0c63c87c44709ff0",
+          "size": 1741
+        },
+        {
+          "rel": "contract-v2/jobs-succeeded.json",
+          "sha256": "2a4dbc066e7da97bfc59f4ffbfe36e931c973c509f39606a138674692912b0da",
+          "size": 1539
+        },
+        {
+          "rel": "contract-v2/manifest.sha256",
+          "sha256": "5ec14584d5baacee8d6f4d58922197c2eeee1eb74628003fd927e03a3963477c",
+          "size": 4264
+        },
+        {
+          "rel": "contract-v2/README.md",
+          "sha256": "860b9fa9763e910c644d8807209938228096ea43c1f708874ba3a29e0131ac39",
+          "size": 42157
+        },
+        {
+          "rel": "contract-v2/search-hybrid-truncated.json",
+          "sha256": "dfede87ae5a3d4dd7592699cfc4f255984f45f35a0db883f54cff31795e51f2e",
+          "size": 3182
+        },
+        {
+          "rel": "contract-v2/search-keyword-exact.json",
+          "sha256": "84800d81c839b04441ed7a2850b079b2f3aab3796542252bc645fb586f0f0c71",
+          "size": 1779
+        },
+        {
+          "rel": "contract-v2/search-keyword-truncated.json",
+          "sha256": "19e8020499ee1d96a796dc7b29548ad96a114b79db18c51bf30f4f39800f5085",
+          "size": 2798
+        },
+        {
+          "rel": "contract-v2/search-semantic-fallback.json",
+          "sha256": "836e7b145928750a78a214cf6f1960513e41de0016d37484593c8cfb1b4b1c00",
+          "size": 2103
+        },
+        {
+          "rel": "contract-v2/search-semantic-truncated.json",
+          "sha256": "304ba22f536333fd272485d402ca13164bcc660b6d9d0e8f30e95c56d49cdeab",
+          "size": 3236
+        },
+        {
+          "rel": "contract-v2/search-semantic-updating-complement.json",
+          "sha256": "bbe8ef53884cb90d3371c1c83ff7e860fd35bdc897feb6e0db28fe7a32da40aa",
+          "size": 3219
+        },
+        {
+          "rel": "contract-v2/verify.mjs",
+          "sha256": "1414cafa99b42ca20fb844af955f84b4ecee56eeb2055dfcf464698c6d37fdbd",
+          "size": 19580
+        },
+        {
+          "rel": "wp7/search-hybrid-truncated.json",
+          "sha256": "3a4ebd8e06fbe79ad6300723946e4bc0610b6e335a87e24bd3b15381b7c7ae9e",
+          "size": 2307
+        },
+        {
+          "rel": "wp7/search-semantic-fallback.json",
+          "sha256": "44b26a0f41c6776b45b4edd3d244cffab9f97429a63ff950f1ea41087516faf6",
+          "size": 1392
+        },
+        {
+          "rel": "wp7/search-semantic-truncated.json",
+          "sha256": "f7495c8afe86357f3cee0c5cbb68d380272d9d9320d8a0eb9903b4d8bae3e51f",
+          "size": 2303
+        }
+      ],
+      "path": "E:\\insight-web\\tests\\fixtures"
+    }
+  }
+}

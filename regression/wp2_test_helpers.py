@@ -181,6 +181,7 @@ def make_config(url: str, **overrides: Any) -> outbox.DrainConfig:
         "timeout": 2.0,
         "jitter_ratio": 0.0,
         "schema_negotiation_ttl": 0,
+        "event_schema": "auto",
     }
     values.update(overrides)
     return outbox.DrainConfig(**values).validate()

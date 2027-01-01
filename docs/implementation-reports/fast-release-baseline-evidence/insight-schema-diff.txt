@@ -1,0 +1,11 @@
+# production insight.db read-only schema comparison
+# production db: E:/newsdocker/v3/data/insight/insight.db (mode=ro, PRAGMA user_version=2)
+# baseline schema: docs/implementation-reports/fast-release-contracts/news-insight-schema.json (user_version=2)
+frozen tables=39 prod tables=30 frozen indexes=113 prod indexes=85
+missing_tables (9): concurrency_leases, embedding_backfill_state, idempotency_keys, ingest_article_seq_state, llm_budget_reservations, llm_circuit_breakers, llm_circuit_outcomes, query_embedding_cache, stage_worker_heartbeats
+extra_tables (0): <none>
+analysis_jobs: missing_cols=['recovery_attempts', 'last_recovery_at'] extra_cols=[]
+ingest_events: missing_cols=['source_seq'] extra_cols=[]
+llm_attempts: missing_cols=['provider', 'operation', 'reservation_id'] extra_cols=[]
+stage_cache: missing_cols=['avoided_tokens_est'] extra_cols=[]
+stage_cache_events: missing_cols=['worker_id', 'avoided_attempts', 'avoided_tokens', 'namespace'] extra_cols=[]

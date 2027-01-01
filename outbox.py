@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import datetime as dt
 import email.utils
+import functools
+import http.client
 import json
 import logging
+import math
 import os
 import random
 import socket
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -24,6 +29,16 @@ from file_lock import FileLock
 
 LOG = logging.getLogger("outbox")
 DB_BUSY_TIMEOUT_MS = 30000
+DEFAULT_TOTAL_TIMEOUT_SECONDS = 30.0
+# Mandatory state persistence after transport (lease renewal / release /
+# ack-dead-retry outcomes) has its own bounded SQLite lock wait. It is NOT
+# charged against the round's network deadline, so a round that already spent
+# its budget can still safely record delivered/retry/dead state.
+STATE_CLEANUP_LOCK_BUDGET_SECONDS = 30.0
+_MONOTONIC = time.monotonic
+_ROUND_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "outbox_round_deadline", default=None
+)
 RETRYABLE_REASONS = {
     "rate_limited",
     "timeout",
@@ -110,7 +125,7 @@ def _env_float(name: str, default: float, minimum: float, maximum: float) -> flo
         value = float(raw)
     except ValueError as exc:
         raise ValueError(f"{name} 必须是数字") from exc
-    if value < minimum or value > maximum:
+    if not math.isfinite(value) or value < minimum or value > maximum:
         raise ValueError(f"{name} 超出范围 {minimum}-{maximum}")
     return value
 
@@ -142,12 +157,13 @@ class DrainConfig:
     backoff_max: float = 3600.0
     max_attempts: int = 8
     timeout: float = 10.0
+    total_timeout: float = DEFAULT_TOTAL_TIMEOUT_SECONDS
     jitter_ratio: float = 0.2
     lock_file: str | None = None
     ingest_path: str = "/v1/ingest/articles"
     max_batch_bytes: int = analysis_contract.DEFAULT_MAX_BATCH_BYTES
     max_event_bytes: int = analysis_contract.DEFAULT_MAX_EVENT_BYTES
-    event_schema: str = "auto"
+    event_schema: str = "v1"
     capabilities_path: str = analysis_contract.CAPABILITIES_PATH
     schema_negotiation_ttl: int = 300
 
@@ -164,6 +180,8 @@ class DrainConfig:
             raise ValueError("max_attempts 必须在 1-100 之间")
         if not 0.1 <= self.timeout <= 300:
             raise ValueError("timeout 必须在 0.1-300 秒之间")
+        if not 0.1 <= self.total_timeout <= 3600:
+            raise ValueError("total_timeout 必须在 0.1-3600 秒之间")
         if not 0.0 <= self.jitter_ratio <= 1.0:
             raise ValueError("jitter_ratio 必须在 0-1 之间")
         if not self.ingest_path.startswith("/") or "?" in self.ingest_path:
@@ -197,6 +215,9 @@ class DrainConfig:
             "backoff_max": _env_float("OUTBOX_BACKOFF_MAX_SECONDS", 3600.0, 0.1, 86400 * 7),
             "max_attempts": _env_int("OUTBOX_MAX_ATTEMPTS", 8, 1, 100),
             "timeout": _env_float("OUTBOX_TIMEOUT_SECONDS", 10.0, 0.1, 300),
+            "total_timeout": _env_float(
+                "OUTBOX_TOTAL_TIMEOUT_SECONDS", DEFAULT_TOTAL_TIMEOUT_SECONDS, 0.1, 3600
+            ),
             "jitter_ratio": _env_float("OUTBOX_JITTER_RATIO", 0.2, 0.0, 1.0),
             "lock_file": _env_str("OUTBOX_LOCK_FILE", "") or None,
             "ingest_path": _env_str("OUTBOX_INGEST_PATH", "/v1/ingest/articles"),
@@ -206,7 +227,7 @@ class DrainConfig:
             "max_event_bytes": _env_int(
                 "OUTBOX_MAX_EVENT_BYTES", analysis_contract.DEFAULT_MAX_EVENT_BYTES, 1024, 8388608
             ),
-            "event_schema": _env_str("OUTBOX_EVENT_SCHEMA", "auto"),
+            "event_schema": analysis_contract.default_outbox_event_schema(),
             "capabilities_path": _env_str(
                 "OUTBOX_CAPABILITIES_PATH", analysis_contract.CAPABILITIES_PATH
             ),
@@ -223,6 +244,196 @@ class DrainConfig:
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: Any, msg: Any, headers: Any, newurl: Any) -> None:
         return None
+
+
+class _RequestWatchdog:
+    """Absolute-deadline watchdog for one HTTP exchange (headers + body).
+
+    The timer starts when the connection handshake begins and stays armed until
+    the caller finishes reading (or fails to read) the response body. It keeps a
+    direct reference to the active socket because urllib's do_open clears
+    HTTPConnection.sock after getresponse() returns, while chunked/trailer body
+    reads still use that same socket object.
+    """
+
+    def __init__(self, deadline: float, state: dict[str, Any]) -> None:
+        self._deadline = float(deadline)
+        self._state = state
+        self._sock: Any = None
+        self._timer: threading.Timer | None = None
+        self._cancelled = False
+        self._lock = threading.Lock()
+
+    def start(self, sock: Any = None) -> None:
+        with self._lock:
+            if self._cancelled:
+                return
+            if sock is not None:
+                self._sock = sock
+            if self._timer is None:
+                delay = max(0.0, self._deadline - float(_MONOTONIC()))
+                timer = threading.Timer(delay, self._expire)
+                timer.daemon = True
+                self._timer = timer
+                timer.start()
+
+    def rebind(self, sock: Any) -> None:
+        if sock is None:
+            return
+        with self._lock:
+            if not self._cancelled:
+                self._sock = sock
+
+    def _expire(self) -> None:
+        with self._lock:
+            self._state["expired"] = True
+            sock = self._sock
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            timer = self._timer
+            self._timer = None
+            self._sock = None
+        if timer is not None:
+            timer.cancel()
+
+
+class _DeadlineConnectionMixin:
+    """Enforce one absolute wall-clock deadline across an HTTP exchange.
+
+    opener.open(timeout=...) only sets a per-socket-operation timeout, so a
+    slow-drip peer can reset it on every byte while sending headers or chunked
+    body/trailer bytes. The shared watchdog shuts the active socket down at the
+    absolute deadline; getresponse keeps it armed and rebinds it to the actual
+    response socket until the caller finishes reading or fails.
+    """
+
+    timeout: Any
+    sock: Any
+
+    def __init__(
+        self,
+        *args: Any,
+        deadline: float,
+        deadline_state: dict[str, Any],
+        watchdog: _RequestWatchdog,
+        **kwargs: Any,
+    ) -> None:
+        self._abs_deadline = float(deadline)
+        self._deadline_state = deadline_state
+        self._watchdog = watchdog
+        remaining = self._abs_deadline - float(_MONOTONIC())
+        kwargs["timeout"] = max(0.001, remaining)
+        super().__init__(*args, **kwargs)
+
+    def connect(self) -> None:
+        remaining = self._abs_deadline - float(_MONOTONIC())
+        if remaining <= 0:
+            self._deadline_state["expired"] = True
+            raise TimeoutError("request total timeout budget exceeded before connect")
+        self.timeout = max(0.001, remaining)
+        self._watchdog.start()
+        try:
+            super().connect()  # type: ignore[misc]
+        except Exception:
+            if self._abs_deadline - float(_MONOTONIC()) <= 0:
+                self._deadline_state["expired"] = True
+            raise
+        self._watchdog.rebind(self.sock)
+        if self._abs_deadline - float(_MONOTONIC()) <= 0:
+            self._deadline_state["expired"] = True
+            raise TimeoutError("request total timeout budget exceeded after connect")
+
+    def getresponse(self, *args: Any, **kwargs: Any) -> Any:
+        response = super().getresponse(*args, **kwargs)  # type: ignore[misc]
+        # Keep the watchdog armed through response-body reading; bind it to the
+        # response's real socket before urllib clears connection.sock.
+        sock = self.sock
+        if sock is None:
+            sock = getattr(
+                getattr(getattr(response, "fp", None), "raw", None), "_sock", None
+            )
+        self._watchdog.rebind(sock)
+        return response
+
+    def close(self) -> None:
+        super().close()  # type: ignore[misc]
+
+
+class _DeadlineHTTPConnection(_DeadlineConnectionMixin, http.client.HTTPConnection):
+    pass
+
+
+class _DeadlineHTTPSConnection(_DeadlineConnectionMixin, http.client.HTTPSConnection):
+    pass
+
+
+class _DeadlineHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(
+        self, deadline: float, deadline_state: dict[str, Any], watchdog: _RequestWatchdog
+    ) -> None:
+        super().__init__()
+        self._deadline = deadline
+        self._deadline_state = deadline_state
+        self._watchdog = watchdog
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        http_class = functools.partial(
+            _DeadlineHTTPConnection,
+            deadline=self._deadline,
+            deadline_state=self._deadline_state,
+            watchdog=self._watchdog,
+        )
+        return self.do_open(http_class, req)
+
+
+class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(
+        self, deadline: float, deadline_state: dict[str, Any], watchdog: _RequestWatchdog
+    ) -> None:
+        super().__init__()
+        self._deadline = deadline
+        self._deadline_state = deadline_state
+        self._watchdog = watchdog
+        self._deadline_context = getattr(self, "_context", None)
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        http_class = functools.partial(
+            _DeadlineHTTPSConnection,
+            deadline=self._deadline,
+            deadline_state=self._deadline_state,
+            watchdog=self._watchdog,
+        )
+        return self.do_open(http_class, req, context=self._deadline_context)
+
+
+def _build_deadline_opener(deadline: float) -> tuple[Any, dict[str, Any]]:
+    deadline_state: dict[str, Any] = {"expired": False}
+    watchdog = _RequestWatchdog(deadline, deadline_state)
+    deadline_state["watchdog"] = watchdog
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+        _DeadlineHTTPHandler(deadline, deadline_state, watchdog),
+        _DeadlineHTTPSHandler(deadline, deadline_state, watchdog),
+    )
+    return opener, deadline_state
+
+
+def _cancel_deadline_watchdog(deadline_state: dict[str, Any]) -> None:
+    watchdog = deadline_state.get("watchdog")
+    if watchdog is not None:
+        watchdog.cancel()
+
+
+
 
 
 def _connect(db_path: str, read_only: bool = False) -> sqlite3.Connection:
@@ -368,6 +579,12 @@ def _payload_for(item: dict[str, Any], event_schema: str) -> dict[str, Any]:
     if event_schema == "v2":
         payload["payload_version"] = analysis_contract.ORDERED_PAYLOAD_VERSION
         payload["outbox_seq"] = int(item["seq"])
+        payload["event_schema_version"] = analysis_contract.EVENT_SCHEMA_VERSION_V2
+        payload["trace_id"] = analysis_contract.event_trace_id(
+            event_id=payload.get("event_id"),
+            seq=item["seq"],
+            content_hash=payload.get("content_hash"),
+        )
     else:
         payload["payload_version"] = analysis_contract.LEGACY_PAYLOAD_VERSION
     return payload
@@ -380,11 +597,25 @@ def _build_send_batch(
     now: str,
     owner: str,
     event_schema: str = "v2",
+    deadline: float | None = None,
 ) -> list[dict[str, Any]]:
+    if deadline is not None and deadline - float(_MONOTONIC()) <= 0:
+        return []
     send_items: list[dict[str, Any]] = []
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        if deadline is not None:
+            remaining = deadline - float(_MONOTONIC())
+            if remaining <= 0:
+                return []
+            analysis_contract.begin_immediate_with_retry(
+                conn, total_seconds=max(0.05, remaining)
+            )
+        else:
+            analysis_contract.begin_immediate_with_retry(conn)
+        if deadline is not None and deadline - float(_MONOTONIC()) <= 0:
+            conn.rollback()
+            return []
         for item in claimed:
             seq = int(item["seq"])
             if conn.execute(
@@ -514,6 +745,7 @@ def _build_send_batch(
                 already_attempted = (
                     int(item.get("attempts", 1)) > 1
                     or int(item.get("replay_count") or 0) > 0
+                    or bool(item.get("first_attempt_at"))
                 )
                 if already_attempted:
                     if _mark_event(
@@ -612,6 +844,8 @@ def _build_send_batch(
                     "event_id": item["event_id"],
                     "article_id": item["article_id"],
                     "attempts": int(item["attempts"]),
+                    "previous_attempts": max(0, int(item["attempts"]) - 1),
+                    "previous_first_attempt_at": item.get("first_attempt_at"),
                     "replay_count": int(item.get("replay_count") or 0),
                     "lease_owner": owner,
                     "payload_base": payload_base,
@@ -626,7 +860,74 @@ def _build_send_batch(
     return send_items
 
 
-def _post_batch(config: DrainConfig, payloads: list[dict[str, Any]]) -> dict[str, Any]:
+def _budget_deadline(config: DrainConfig, round_deadline: float | None) -> float:
+    """Per-request deadline = min(single-timeout, remaining round budget)."""
+    now = float(_MONOTONIC())
+    deadline = now + float(config.timeout)
+    if round_deadline is not None:
+        deadline = min(deadline, float(round_deadline))
+    if not round_deadline:
+        deadline = min(deadline, now + float(config.total_timeout))
+    return deadline
+
+
+def _set_response_timeout(response: Any, seconds: float) -> None:
+    try:
+        sock = response.fp.raw._sock
+    except AttributeError:
+        return
+    if sock is None or not hasattr(sock, "settimeout"):
+        return
+    try:
+        sock.settimeout(max(0.001, float(seconds)))
+    except OSError:
+        return
+
+
+def _read_bounded(
+    response: Any,
+    max_bytes: int,
+    deadline: float,
+    deadline_state: dict[str, Any] | None = None,
+) -> bytes:
+    """Read a response body incrementally; raise TimeoutError at the deadline."""
+    chunks: list[bytes] = []
+    total = 0
+    reader = getattr(response, "read1", None)
+    if reader is None:
+        reader = response.read
+
+    def _expired() -> bool:
+        return bool(
+            (deadline_state and deadline_state.get("expired"))
+            or float(_MONOTONIC()) >= deadline
+        )
+
+    while total < max_bytes:
+        remaining = deadline - float(_MONOTONIC())
+        if remaining <= 0:
+            raise TimeoutError("response total timeout budget exceeded")
+        _set_response_timeout(response, remaining)
+        chunk = reader(min(65536, max_bytes - total))
+        if not chunk:
+            # The watchdog shuts the socket down on expiry; on Linux read1() then
+            # returns b'' (clean EOF) instead of raising. Treat that as timeout,
+            # never as a complete (possibly truncated) response.
+            if _expired():
+                raise TimeoutError("response total timeout budget exceeded")
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if _expired():
+            raise TimeoutError("response total timeout budget exceeded")
+    return b"".join(chunks)
+
+
+def _post_batch(
+    config: DrainConfig, payloads: list[dict[str, Any]], deadline: float | None = None
+) -> dict[str, Any]:
+    if deadline is None:
+        deadline = _ROUND_DEADLINE.get()
     body = _encode_batch(payloads)
     headers = {"Content-Type": "application/json"}
     if config.api_key:
@@ -637,20 +938,51 @@ def _post_batch(config: DrainConfig, payloads: list[dict[str, Any]]) -> dict[str
         headers=headers,
         method="POST",
     )
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirectHandler()
-    )
+    request_deadline = _budget_deadline(config, deadline)
+    if request_deadline - float(_MONOTONIC()) <= 0:
+        return {
+            "status": None,
+            "headers": {},
+            "raw": "",
+            "transport_error": "timeout",
+            "request_started": False,
+        }
+    opener, deadline_state = _build_deadline_opener(request_deadline)
     try:
-        with opener.open(request, timeout=config.timeout) as response:
-            raw = response.read(4_000_000).decode("utf-8", "replace")
+        remaining = request_deadline - float(_MONOTONIC())
+        if remaining <= 0:
+            return {
+                "status": None,
+                "headers": {},
+                "raw": "",
+                "transport_error": "timeout",
+                "request_started": False,
+            }
+        with opener.open(request, timeout=max(0.001, remaining)) as response:
+            if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
+                raise TimeoutError("request total timeout budget exceeded")
+            raw = _read_bounded(
+                response, 4_000_000, request_deadline, deadline_state
+            ).decode(
+                "utf-8", "replace"
+            )
+            if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
+                raise TimeoutError("request total timeout budget exceeded")
             headers = {
                 str(key).lower(): str(value)
                 for key, value in (response.headers or {}).items()
             }
-            return {"status": int(response.status), "headers": headers, "raw": raw}
+            return {
+                "status": int(response.status),
+                "headers": headers,
+                "raw": raw,
+                "request_started": True,
+            }
     except urllib.error.HTTPError as exc:
         try:
-            raw = exc.read(4_000_000).decode("utf-8", "replace")
+            raw = _read_bounded(exc, 4_000_000, request_deadline, deadline_state).decode(
+                "utf-8", "replace"
+            )
         except Exception:
             raw = ""
         try:
@@ -665,16 +997,30 @@ def _post_batch(config: DrainConfig, payloads: list[dict[str, Any]]) -> dict[str
             "status": int(exc.code),
             "headers": headers,
             "raw": raw,
+            "request_started": True,
         }
     except Exception as exc:  # noqa: BLE001 - transport failure is retryable
         reason = getattr(exc, "reason", exc)
-        code = "timeout" if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(
-            reason, (TimeoutError, socket.timeout)
-        ) else "network"
-        return {"status": None, "headers": {}, "raw": "", "transport_error": code}
+        timed_out = (
+            bool(deadline_state.get("expired"))
+            or isinstance(exc, (TimeoutError, socket.timeout))
+            or isinstance(reason, (TimeoutError, socket.timeout))
+            or request_deadline - float(_MONOTONIC()) <= 0
+        )
+        return {
+            "status": None,
+            "headers": {},
+            "raw": "",
+            "transport_error": "timeout" if timed_out else "network",
+            "request_started": True,
+        }
+    finally:
+        _cancel_deadline_watchdog(deadline_state)
 
 
-def _probe_capabilities(config: DrainConfig) -> dict[str, Any]:
+def _probe_capabilities(
+    config: DrainConfig, *, deadline: float | None = None
+) -> dict[str, Any]:
     """GET the receiver capabilities endpoint and classify the result.
 
     Returns {"schema": "v1"|"v2"|None, "error": code|None}. Only 404/405 or a
@@ -687,13 +1033,30 @@ def _probe_capabilities(config: DrainConfig) -> dict[str, Any]:
     if config.api_key:
         headers["X-API-Key"] = config.api_key
     request = urllib.request.Request(url, headers=headers, method="GET")
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirectHandler()
-    )
+    request_deadline = _budget_deadline(config, deadline)
+    if request_deadline - float(_MONOTONIC()) <= 0:
+        return {
+            "schema": None,
+            "error": "capability_timeout",
+            "http_status": None,
+            "started": False,
+        }
+    opener, deadline_state = _build_deadline_opener(request_deadline)
     try:
-        with opener.open(request, timeout=config.timeout) as response:
+        remaining = request_deadline - float(_MONOTONIC())
+        if remaining <= 0:
+            raise TimeoutError("capabilities total timeout budget exceeded")
+        with opener.open(request, timeout=max(0.001, remaining)) as response:
+            if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
+                raise TimeoutError("capabilities total timeout budget exceeded")
             status = int(response.status)
-            raw = response.read(1_000_000).decode("utf-8", "replace")
+            raw = _read_bounded(
+                response, 1_000_000, request_deadline, deadline_state
+            ).decode(
+                "utf-8", "replace"
+            )
+            if deadline_state.get("expired") or request_deadline - float(_MONOTONIC()) <= 0:
+                raise TimeoutError("capabilities total timeout budget exceeded")
     except urllib.error.HTTPError as exc:
         status = int(exc.code)
         try:
@@ -703,10 +1066,16 @@ def _probe_capabilities(config: DrainConfig) -> dict[str, Any]:
         raw = ""
     except Exception as exc:  # noqa: BLE001 - transport failure is fail-closed
         reason = getattr(exc, "reason", exc)
-        code = "capability_timeout" if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(
-            reason, (TimeoutError, socket.timeout)
-        ) else "capability_unreachable"
+        timed_out = (
+            bool(deadline_state.get("expired"))
+            or isinstance(exc, (TimeoutError, socket.timeout))
+            or isinstance(reason, (TimeoutError, socket.timeout))
+            or request_deadline - float(_MONOTONIC()) <= 0
+        )
+        code = "capability_timeout" if timed_out else "capability_unreachable"
         return {"schema": None, "error": code, "http_status": None, "started": False}
+    finally:
+        _cancel_deadline_watchdog(deadline_state)
     if status in (404, 405):
         return {"schema": "v1", "error": None, "http_status": status, "started": True}
     if status in (401, 403):
@@ -765,7 +1134,9 @@ def _probe_capabilities(config: DrainConfig) -> dict[str, Any]:
     return {"schema": "v1", "error": None, "http_status": 200, "started": True}
 
 
-def _resolve_event_schema(config: DrainConfig) -> dict[str, Any]:
+def _resolve_event_schema(
+    config: DrainConfig, *, deadline: float | None = None
+) -> dict[str, Any]:
     """Resolve the wire event schema per OUTBOX_EVENT_SCHEMA (auto/v1/v2)."""
     if config.event_schema == "v1":
         return {"schema": "v1", "error": None, "mode": "v1"}
@@ -776,7 +1147,7 @@ def _resolve_event_schema(config: DrainConfig) -> dict[str, Any]:
         if entry is not None and entry[0] > time.monotonic():
             cached = entry[1]
     if cached is None:
-        probe = _probe_capabilities(config)
+        probe = _probe_capabilities(config, deadline=deadline)
         if probe.get("error"):
             return {"schema": None, "error": str(probe["error"]), "mode": config.event_schema}
         schema = str(probe.get("schema") or "v1")
@@ -1030,7 +1401,14 @@ def _apply_outcomes(
 ) -> None:
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        # Post-transport state cleanup uses its own bounded lock wait and is
+        # intentionally not charged to the round network deadline.
+        analysis_contract.begin_immediate_with_retry(
+            conn, total_seconds=STATE_CLEANUP_LOCK_BUDGET_SECONDS
+        )
+        pending_counts: dict[str, int] = {"delivered": 0, "dead": 0, "retried": 0}
+        pending_dead: list[tuple[str, str]] = []
+        pending_events: list[dict[str, Any]] = []
         for item, action, error_code, error_summary, retry_after, error_kind, http_status in outcomes:
             seq = int(item["seq"])
             attempts = int(item["attempts"])
@@ -1047,8 +1425,8 @@ def _apply_outcomes(
                     payload_bytes=payload_bytes,
                 )
                 if changed:
-                    summary["delivered"] += 1
-                    summary["events"].append(
+                    pending_counts["delivered"] += 1
+                    pending_events.append(
                         {"seq": seq, "event_id": item["event_id"], "article_id": item["article_id"],
                          "status": "delivered", "payload_bytes": payload_bytes}
                     )
@@ -1070,9 +1448,9 @@ def _apply_outcomes(
                     dead_at=now,
                 )
                 if changed:
-                    summary["dead"] += 1
-                    _note_dead(summary, code64, kind)
-                    summary["events"].append(
+                    pending_counts["dead"] += 1
+                    pending_dead.append((code64, kind))
+                    pending_events.append(
                         {"seq": seq, "event_id": item["event_id"], "article_id": item["article_id"],
                          "status": "dead", "error_code": code64, "error_kind": kind,
                          "payload_bytes": payload_bytes}
@@ -1095,13 +1473,18 @@ def _apply_outcomes(
                 payload_bytes=payload_bytes,
             )
             if changed:
-                summary["retried"] += 1
-                summary["events"].append(
+                pending_counts["retried"] += 1
+                pending_events.append(
                     {"seq": seq, "event_id": item["event_id"], "article_id": item["article_id"],
                      "status": "pending", "next_attempt_at": next_at, "error_code": error_code,
                      "payload_bytes": payload_bytes}
                 )
         conn.commit()
+        for code64, kind in pending_dead:
+            _note_dead(summary, code64, kind)
+        for key, value in pending_counts.items():
+            summary[key] += value
+        summary["events"].extend(pending_events)
     except Exception:
         conn.rollback()
         raise
@@ -1115,15 +1498,28 @@ def _renew_leases(
     seqs: list[int],
     now_dt: dt.datetime,
     lease_seconds: int,
+    deadline: float | None = None,
 ) -> None:
     """Extend the lease for rows in this claim before each network request."""
     if not seqs:
         return
+    if deadline is not None:
+        remaining = float(deadline) - float(_MONOTONIC())
+        if remaining <= 0:
+            return
     base = now_dt if now_dt >= analysis_contract.utc_now() else analysis_contract.utc_now()
     until = analysis_contract.format_utc(base + dt.timedelta(seconds=lease_seconds))
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        if deadline is not None:
+            remaining = float(deadline) - float(_MONOTONIC())
+            if remaining <= 0:
+                return
+            analysis_contract.begin_immediate_with_retry(
+                conn, total_seconds=max(0.05, remaining)
+            )
+        else:
+            analysis_contract.begin_immediate_with_retry(conn)
         conn.executemany(
             "UPDATE article_outbox SET lease_until = ? "
             "WHERE seq = ? AND status = 'inflight' AND lease_owner = ?",
@@ -1199,7 +1595,90 @@ def _handle_413(
             rng,
             state,
             bisect_depth=bisect_depth + 1,
+            sent_externally=True,
         )
+
+
+def _release_unsent_to_pending(
+    db_path: str,
+    items: list[dict[str, Any]],
+    owner: str,
+    summary: dict[str, Any],
+    config: DrainConfig,
+    now_dt: dt.datetime,
+    now_s: str,
+    rng: random.Random,
+    *,
+    snapshot_sent: bool = False,
+) -> None:
+    """Release budget-truncated events without consuming an attempt or dead-lettering."""
+    conn = _connect(db_path)
+    pending_events: list[dict[str, Any]] = []
+    try:
+        analysis_contract.begin_immediate_with_retry(
+            conn, total_seconds=STATE_CLEANUP_LOCK_BUDGET_SECONDS
+        )
+        for item in items:
+            seq = int(item["seq"])
+            prior_attempts = int(
+                item.get("previous_attempts", max(0, int(item.get("attempts", 1)) - 1))
+            )
+            prior_first = item.get("previous_first_attempt_at")
+            delay = analysis_contract.backoff_delay(
+                prior_attempts + 1,
+                config.backoff_base,
+                config.backoff_max,
+                rng,
+                config.jitter_ratio,
+            )
+            next_at = analysis_contract.format_utc(now_dt + dt.timedelta(seconds=delay))
+            # A snapshot already sent in a parent batch (e.g. HTTP 413 bisect)
+            # stays frozen even when its retry attempt counter is restored: keep
+            # first_attempt_at so a later snapshot change supersedes this seq
+            # instead of mutating the same seq's hash in place.
+            first_attempt_sql = (
+                "first_attempt_at = COALESCE(?, first_attempt_at)"
+                if snapshot_sent
+                else "first_attempt_at = ?"
+            )
+            changed = conn.execute(
+                "UPDATE article_outbox SET status = 'pending', attempts = ?, "
+                + first_attempt_sql + ", next_attempt_at = ?, lease_owner = NULL, "
+                "lease_until = NULL, last_error_code = 'timeout', "
+                "last_error_summary = ?, last_error_kind = NULL, "
+                "last_http_status = NULL, updated_at = ? "
+                "WHERE seq = ? AND status = 'inflight' AND lease_owner = ?",
+                (
+                    prior_attempts,
+                    prior_first,
+                    next_at,
+                    "total_timeout_budget_exceeded",
+                    now_s,
+                    seq,
+                    owner,
+                ),
+            ).rowcount
+            if changed:
+                pending_events.append(
+                    {
+                        "seq": seq,
+                        "event_id": item["event_id"],
+                        "article_id": item["article_id"],
+                        "status": "pending",
+                        "next_attempt_at": next_at,
+                        "error_code": "timeout",
+                        "payload_bytes": item.get("payload_bytes"),
+                    }
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    if pending_events:
+        summary["retried"] += len(pending_events)
+        summary["events"].extend(pending_events)
 
 
 def _send_batch(
@@ -1214,13 +1693,57 @@ def _send_batch(
     state: dict[str, Any],
     *,
     bisect_depth: int = 0,
+    sent_externally: bool = False,
 ) -> None:
     schema = str(state["schema"])
     payloads = [_payload_for(item, schema) for item in items]
-    _renew_leases(
-        db_path, owner, [int(item["seq"]) for item in items], now_dt, config.lease_seconds
-    )
-    response = _post_batch(config, payloads)
+    deadline = state.get("deadline")
+    if deadline is not None and float(_MONOTONIC()) >= float(deadline):
+        _release_unsent_to_pending(
+            db_path, items, owner, summary, config, now_dt, now_s, rng,
+            snapshot_sent=sent_externally,
+        )
+        return
+    try:
+        _renew_leases(
+            db_path,
+            owner,
+            [int(item["seq"]) for item in items],
+            now_dt,
+            config.lease_seconds,
+            deadline=deadline,
+        )
+    except analysis_contract.DbBusyRetryExhausted:
+        # Round-budget lock wait exhausted before the request started: release
+        # unsent events with the independent cleanup budget, restore attempts,
+        # and keep the snapshot-frozen marker for 413-derived children.
+        _release_unsent_to_pending(
+            db_path, items, owner, summary, config, now_dt, now_s, rng,
+            snapshot_sent=sent_externally,
+        )
+        return
+    # Lease renewal can wait on a SQLite write lock past the round deadline;
+    # do not start a request that has no remaining budget.
+    if deadline is not None and float(_MONOTONIC()) >= float(deadline):
+        _release_unsent_to_pending(
+            db_path, items, owner, summary, config, now_dt, now_s, rng,
+            snapshot_sent=sent_externally,
+        )
+        return
+    token = _ROUND_DEADLINE.set(deadline)
+    try:
+        response = _post_batch(config, payloads)
+    finally:
+        _ROUND_DEADLINE.reset(token)
+    if response.get("request_started") is False:
+        # Transport explicitly reported that the request was never started
+        # before the deadline: release the events and restore attempts instead
+        # of consuming a retry (or dead-lettering the last chance).
+        _release_unsent_to_pending(
+            db_path, items, owner, summary, config, now_dt, now_s, rng,
+            snapshot_sent=sent_externally,
+        )
+        return
     summary["requests_sent"] += 1
     summary["bytes_sent"] += _batch_bytes(payloads)
     if bisect_depth > 0:
@@ -1266,6 +1789,7 @@ def _send_batch(
                 rng,
                 state,
                 bisect_depth=bisect_depth,
+                sent_externally=True,
             )
             return
     _apply_results(db_path, items, response, config, summary, now_dt, now_s, rng)
@@ -1320,7 +1844,8 @@ def drain_once(
         summary["skipped_locked"] = True
         return summary
     try:
-        resolved = _resolve_event_schema(config)
+        round_deadline = float(_MONOTONIC()) + float(config.total_timeout)
+        resolved = _resolve_event_schema(config, deadline=round_deadline)
         if resolved.get("error"):
             summary["errors"].append({"code": resolved["error"]})
             return summary
@@ -1329,9 +1854,23 @@ def drain_once(
         lease_owner = owner or (
             f"{socket.gethostname()}:{os.getpid()}:{analysis_contract.new_id()[:8]}"
         )
+        if round_deadline - float(_MONOTONIC()) <= 0:
+            # Budget already spent (e.g. capabilities probe): never claim new
+            # events after the round deadline has passed.
+            return summary
         conn = _connect(db_path)
         try:
-            conn.execute("BEGIN IMMEDIATE")
+            remaining = round_deadline - float(_MONOTONIC())
+            if remaining <= 0:
+                return summary
+            # Claim/reaper lock wait is charged against the remaining round
+            # budget, never the independent default SQLite retry budget.
+            analysis_contract.begin_immediate_with_retry(
+                conn, total_seconds=max(0.05, remaining)
+            )
+            if round_deadline - float(_MONOTONIC()) <= 0:
+                conn.rollback()
+                return summary
             summary["reaped"] = conn.execute(
                 "UPDATE article_outbox SET status = 'pending', lease_owner = NULL, "
                 "lease_until = NULL, next_attempt_at = NULL, last_error_code = 'lease_expired', "
@@ -1360,6 +1899,8 @@ def drain_once(
                 ).rowcount
                 if changed:
                     item = dict(row)
+                    item["previous_attempts"] = int(row["attempts"])
+                    item["previous_first_attempt_at"] = row["first_attempt_at"]
                     item["attempts"] = int(row["attempts"]) + 1
                     claimed.append(item)
             conn.commit()
@@ -1371,10 +1912,32 @@ def drain_once(
         summary["claimed"] = len(claimed)
         if not claimed:
             return summary
-        send_items = _build_send_batch(
-            db_path, claimed, summary, now_s, lease_owner, event_schema=schema
-        )
+        if round_deadline - float(_MONOTONIC()) <= 0:
+            _release_unsent_to_pending(
+                db_path, claimed, lease_owner, summary, config, now_dt, now_s,
+                generator, snapshot_sent=False,
+            )
+            return summary
+        try:
+            send_items = _build_send_batch(
+                db_path, claimed, summary, now_s, lease_owner, event_schema=schema,
+                deadline=round_deadline,
+            )
+        except analysis_contract.DbBusyRetryExhausted:
+            # Claim committed, then the build-batch lock wait exhausted the
+            # remaining round budget: restore claimed events as unsent pending
+            # using the independent cleanup budget instead of leaving inflight.
+            _release_unsent_to_pending(
+                db_path, claimed, lease_owner, summary, config, now_dt, now_s,
+                generator, snapshot_sent=False,
+            )
+            return summary
         if not send_items:
+            if round_deadline - float(_MONOTONIC()) <= 0:
+                _release_unsent_to_pending(
+                    db_path, claimed, lease_owner, summary, config, now_dt, now_s,
+                    generator, snapshot_sent=False,
+                )
             return summary
         eligible: list[dict[str, Any]] = []
         local_dead: list[
@@ -1424,6 +1987,7 @@ def drain_once(
             "schema": schema,
             "allow_fallback": config.event_schema == "auto",
             "fell_back": False,
+            "deadline": round_deadline,
         }
         for batch in batches:
             _send_batch(
@@ -1731,7 +2295,7 @@ def replay_dead_events(
     now_s = analysis_contract.format_utc(now_dt.astimezone(dt.timezone.utc))
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        analysis_contract.begin_immediate_with_retry(conn)
         plan = _plan_dead_with_conn(
             conn, event_ids=event_ids, all_dead=all_dead, limit=limit
         )

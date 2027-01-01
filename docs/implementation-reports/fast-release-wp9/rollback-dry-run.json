@@ -1,0 +1,99 @@
+{
+  "schema": "fast-release-rollback-dry-run-1",
+  "evaluated_at": "2027-01-01T14:10:00+08:00",
+  "run_id": "fr-20270101-1200",
+  "production_touched": false,
+  "method": "read-only compose config rendering + contract snapshot diff + isolated backup/restore drill + legacy-flag inspection; no container/image deployment executed",
+  "commits": {
+    "news": "ee7fedb (WP1) + docs commit pending",
+    "news-insight": "981f22b (WP2-WP4)",
+    "insight-web": "39b89fc (WP5)",
+    "androidapp": "827ce6c (WP6)"
+  },
+  "flag_defaults_rendered": {
+    "news": {
+      "OUTBOX_DRAIN_ENABLED": "",
+      "OUTBOX_SEQ_V2": "0",
+      "OUTBOX_EVENT_SCHEMA": "",
+      "OUTBOX_READINESS_REQUIRE_SCHEMA_V2": "",
+      "OUTBOX_TOTAL_TIMEOUT_SECONDS": "30"
+    },
+    "news-insight": {
+      "STAGE_QUEUE_MODE": "off",
+      "CLASSIFY_ENGINE_MODE": "legacy",
+      "LLM_ROUTE_CLASSIFY": "",
+      "LLM_KILL_SWITCH": "0",
+      "STAGE_CACHE_ENABLED": "1",
+      "QUERY_EMBED_CACHE_ENABLED": "1",
+      "RERANK_ENABLED": "1",
+      "RERANK_TIMEOUT_SECONDS": "2.0",
+      "SEARCH_MODE": "semantic",
+      "EMBEDDING_BACKEND": "local",
+      "SEARCH_CANDIDATE_K": "0",
+      "SEARCH_RERANK_K": "0"
+    }
+  },
+  "rollback_steps": [
+    {
+      "step": 1,
+      "action": "Keep previous/legacy container images and config; do not run destructive DB downgrade.",
+      "verified_by": "git commits + additive schema delta"
+    },
+    {
+      "step": 2,
+      "action": "Disable new outbox mode: OUTBOX_SEQ_V2=0, OUTBOX_EVENT_SCHEMA=v1 (or empty with OUTBOX_READINESS_REQUIRE_SCHEMA_V2 empty), OUTBOX_DRAIN_ENABLED=false (unless operator intentionally enabled).",
+      "verified_by": "compose-news-config.json; WP1 README/tests"
+    },
+    {
+      "step": 3,
+      "action": "Disable stage queue/engine routes: STAGE_QUEUE_MODE=off, *_ENGINE_MODE=legacy; optional LLM_KILL_SWITCH_<STAGE>=1 only affects new calls; existing results preserved.",
+      "verified_by": "compose-insight-config.json; WP2/WP3 tests"
+    },
+    {
+      "step": 4,
+      "action": "Rollback optional cache/rerank optimizations: STAGE_CACHE_ENABLED=0, RERANK_ENABLED=0 (or set RERANK_TIMEOUT_SECONDS very high e.g. 3600 to restore unbounded pre-WP behavior), SEARCH_CANDIDATE_K=0, SEARCH_RERANK_K=0.",
+      "verified_by": "WP3/WP4 tests; note pre-existing defaults STAGE_CACHE_ENABLED=1/RERANK_ENABLED=1 are unchanged but legacy cache/timeout effects are new"
+    },
+    {
+      "step": 5,
+      "action": "Preserve additive DB columns (news unchanged v14; insight llm_attempts.provider/operation); old binary ignores extra columns; no DROP/ALTER destructive downgrade.",
+      "verified_by": "contract_delta + backup_restore_drill"
+    },
+    {
+      "step": 6,
+      "action": "Re-run health/readiness and legacy smoke: crawler smoke/api_smoke, insight health + contract tests, Web/Android revert to prior client build if needed (API additive).",
+      "verified_by": "final gates logs (pending complete) + contract freeze section 13"
+    }
+  ],
+  "dry_run_checks": {
+    "compose_config_news_exit": 0,
+    "compose_config_insight_exit": 0,
+    "contract_delta": {
+      "news_openapi_same": true,
+      "news_schema_same": true,
+      "insight_openapi_added_paths": [
+        "/v1/jobs/{job_id}/cancel"
+      ],
+      "insight_openapi_removed_paths": [],
+      "insight_schema_added_columns": {
+        "llm_attempts": [
+          "provider",
+          "operation"
+        ]
+      },
+      "breaking_changes": false
+    },
+    "backup_restore_drill": {
+      "ok": true,
+      "path": "wp9/backup-restore-drill.json",
+      "production_touched": false
+    },
+    "fallback_behavior_verified_by_tests": "WP1-WP6 targeted/full suites; final gates logged under wp9/"
+  },
+  "limitations": [
+    "No production deployment occurred; rollback was not exercised against production containers (not authorized).",
+    "No clean container images built in this run; image-level rollback requires release pipeline/R C environment.",
+    "Physical Android/AVD/TalkBack/perf and real isolated backend Web P0 E2E remain NOT_MEASURED/BLOCKED.",
+    "Spec PDF original unavailable; human double-blind gold unavailable; real LLM billing reconciliation not performed."
+  ]
+}

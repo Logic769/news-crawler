@@ -564,6 +564,11 @@ def _should_trigger_legacy_analysis(outcome: dict[str, Any] | None) -> bool:
 DEFAULT_READINESS_PATH = "/v1/ingest/readiness"
 
 
+def _default_require_schema_v2() -> bool:
+    """Require receiver v2 only when v2 mode is explicitly selected."""
+    return analysis_contract.default_outbox_event_schema() in ("auto", "v2")
+
+
 def _arg_or(args: argparse.Namespace, name: str, default: Any) -> Any:
     value = getattr(args, name, default)
     return default if value is None else value
@@ -662,7 +667,13 @@ def check_outbox_readiness(
     checked_at = analysis_contract.format_utc(current)
     path = str(_arg_or(args, "outbox_readiness_path", DEFAULT_READINESS_PATH))
     timeout = float(_arg_or(args, "outbox_readiness_timeout", 5.0))
-    require_v2 = bool(_arg_or(args, "outbox_readiness_require_schema_v2", True))
+    require_v2 = bool(
+        _arg_or(
+            args,
+            "outbox_readiness_require_schema_v2",
+            _default_require_schema_v2(),
+        )
+    )
     max_pending_age = int(_arg_or(args, "outbox_readiness_max_pending_age", 1800))
     max_pending_count = int(_arg_or(args, "outbox_readiness_max_pending_count", 1000))
     dead_window = int(_arg_or(args, "outbox_readiness_dead_window", 3600))
@@ -1372,7 +1383,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--outbox-readiness-require-schema-v2",
         action=argparse.BooleanOptionalAction,
-        default=_env_bool("OUTBOX_READINESS_REQUIRE_SCHEMA_V2", True),
+        default=_env_bool(
+            "OUTBOX_READINESS_REQUIRE_SCHEMA_V2", _default_require_schema_v2()
+        ),
     )
     parser.add_argument(
         "--outbox-readiness-max-pending-age",

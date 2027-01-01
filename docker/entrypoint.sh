@@ -8,6 +8,7 @@
 #   api                                     启动 FastAPI 服务（/v1，容器内监听 8000）
 #   scheduler [--once]                      定时采集调度器（默认每日 09:00/15:00）
 #   drain-outbox [--dry-run]                投递 article_outbox 到 insight ingest
+#   reconcile-outbox [--json]               只读对账/生成 outbox dry-run 修复计划
 #   smoke                                   运行离线冒烟测试
 #   live-news [--static 5 --dynamic 3 --video 2]
 #                                           实时新闻抓取验证（静态 / JS 渲染 / 视频）
@@ -48,7 +49,7 @@ case "$cmd" in
   scheduler)
     exec python -X utf8 scheduler.py "$@"
     ;;
-  drain-outbox)
+  drain-outbox|reconcile-outbox)
     has_db=0
     for arg in "$@"; do
       case "$arg" in
@@ -56,9 +57,9 @@ case "$cmd" in
       esac
     done
     if [ "$has_db" = "1" ]; then
-      exec python -X utf8 news_crawler.py drain-outbox "$@"
+      exec python -X utf8 news_crawler.py "$cmd" "$@"
     else
-      exec python -X utf8 news_crawler.py drain-outbox --db "$DB_PATH" "$@"
+      exec python -X utf8 news_crawler.py "$cmd" --db "$DB_PATH" "$@"
     fi
     ;;
   live|live-news)

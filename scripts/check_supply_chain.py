@@ -18,7 +18,10 @@ import json
 import re
 from pathlib import Path
 
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10（CI 矩阵）
+    import tomli as tomllib  # type: ignore[no-redef]
 
 SBOM_REL = Path("docs/implementation-reports/wp10-news-sbom.cdx.json")
 LICENSE_DOC_REL = Path("docs/implementation-reports/wp10-news-licenses.md")

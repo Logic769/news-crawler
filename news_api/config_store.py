@@ -65,7 +65,13 @@ def _write(path: Path, data: dict[str, Any]) -> None:
     if path.exists():
         backup_root.mkdir(parents=True, exist_ok=True)
         stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        shutil.copy2(path, backup_root / f"sources_local_{stamp}.json")
+        backup_path = backup_root / f"sources_local_{stamp}.json"
+        shutil.copy2(path, backup_path)
+        try:
+            # 备份可能含 api.headers 凭据：显式收紧为 owner-only（copy2 会继承源权限）。
+            os.chmod(backup_path, 0o600)
+        except OSError as exc:
+            LOG.warning("设置配置备份权限失败（%s）：%s", backup_path, exc)
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     # 配置文件可能含 api.headers 凭据：mkstemp 以 0600 创建，再按原权限设置。
     mode = (path.stat().st_mode & 0o777) if path.exists() else 0o600

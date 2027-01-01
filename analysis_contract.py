@@ -9,9 +9,12 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import random
 import re
+import sqlite3
+import time
 import uuid
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,6 +24,7 @@ PAYLOAD_VERSION = 1
 LEGACY_PAYLOAD_VERSION = 1
 ORDERED_PAYLOAD_VERSION = 2
 EVENT_SCHEMA_VERSION = 1
+EVENT_SCHEMA_VERSION_V2 = 2
 DEFAULT_NAMESPACE = "news"
 CAPABILITIES_PATH = "/v1/ingest/capabilities"
 READINESS_PATH = "/v1/ingest/readiness"
@@ -74,6 +78,146 @@ def get_namespace() -> str:
 
 def new_id() -> str:
     return uuid.uuid4().hex
+
+
+def outbox_seq_v2_enabled() -> bool:
+    """Explicit OUTBOX_SEQ_V2 switch: default off keeps legacy v1."""
+    raw = os.getenv("OUTBOX_SEQ_V2", "").strip().lower()
+    if not raw or raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    raise ValueError("OUTBOX_SEQ_V2 必须是 0/1/true/false")
+
+
+def default_outbox_event_schema() -> str:
+    """Legacy v1 unless OUTBOX_SEQ_V2=1; explicit OUTBOX_EVENT_SCHEMA overrides."""
+    explicit = os.getenv("OUTBOX_EVENT_SCHEMA", "").strip().lower()
+    if explicit:
+        if explicit not in ("auto", "v1", "v2"):
+            raise ValueError("OUTBOX_EVENT_SCHEMA 必须是 auto/v1/v2 之一")
+        return explicit
+    return "auto" if outbox_seq_v2_enabled() else "v1"
+
+
+def event_trace_id(*, event_id: object, seq: object, content_hash: object) -> str:
+    """Stable, deterministic, non-sensitive trace id for a v2 outbox event.
+
+    Derived only from opaque event identity/hash fields: stable across retries,
+    replays and lease re-claims of the same row; never contains body/title/URL.
+    """
+    material = "outbox-trace-v1\x1f{}\x1f{}\x1f{}".format(
+        str(event_id or ""), str(seq or ""), str(content_hash or "")
+    )
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+    return "trc-" + digest
+
+
+class DbBusyRetryExhausted(sqlite3.OperationalError):
+    """Bounded SQLite busy retry budget exhausted (still an OperationalError)."""
+
+    classification = "db_busy_exhausted"
+
+    def __init__(self, message: str, *, attempts: int, elapsed_seconds: float) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+        self.elapsed_seconds = elapsed_seconds
+
+
+def is_sqlite_busy_error(exc: BaseException) -> bool:
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
+
+
+def _env_number(name: str, default: float, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} 必须是数字") from exc
+    # NaN compares false against both bounds and would silently bypass the
+    # range check (then poison deadlines with NaN). Require a finite value.
+    if not math.isfinite(value) or value < minimum or value > maximum:
+        raise ValueError(f"{name} 超出范围 {minimum}-{maximum}")
+    return value
+
+
+def busy_retry_settings() -> tuple[int, float, float, float]:
+    """(extra_retries, base_delay, max_delay, total_seconds) from DB_BUSY_RETRY_*."""
+    attempts = int(_env_number("DB_BUSY_RETRY_ATTEMPTS", 2, 0, 20))
+    base = _env_number("DB_BUSY_RETRY_BASE_SECONDS", 0.05, 0.0, 10.0)
+    max_delay = _env_number("DB_BUSY_RETRY_MAX_SECONDS", 0.5, 0.0, 60.0)
+    total = _env_number("DB_BUSY_RETRY_TOTAL_SECONDS", 35.0, 0.05, 3600.0)
+    return attempts, base, max(base, max_delay), total
+
+
+def begin_immediate_with_retry(
+    conn: sqlite3.Connection,
+    *,
+    retries: int | None = None,
+    base_delay: float | None = None,
+    max_delay: float | None = None,
+    total_seconds: float | None = None,
+    clock: Any = None,
+    sleep: Any = None,
+) -> int:
+    """Acquire BEGIN IMMEDIATE with bounded retries and capped backoff.
+
+    Preserves the connection's existing busy_timeout as the per-attempt ceiling
+    (default 30s), caps each attempt by the remaining total budget, and raises
+    DbBusyRetryExhausted (an OperationalError) when retries/budget are exhausted.
+    """
+    env_retries, env_base, env_max, env_total = busy_retry_settings()
+    extra_retries = env_retries if retries is None else max(0, int(retries))
+    base = env_base if base_delay is None else max(0.0, float(base_delay))
+    cap = env_max if max_delay is None else max(base, float(max_delay))
+    total = env_total if total_seconds is None else max(0.05, float(total_seconds))
+    now = clock or time.monotonic
+    pause = sleep or time.sleep
+    started = float(now())
+    deadline = started + total
+    original_busy = int(conn.execute("PRAGMA busy_timeout").fetchone()[0] or 0)
+    last_exc: sqlite3.OperationalError | None = None
+    attempts_made = 0
+    try:
+        for attempt in range(extra_retries + 1):
+            remaining = deadline - float(now())
+            if attempt > 0 and remaining <= 0:
+                break
+            if original_busy > 0 and remaining * 1000 < original_busy:
+                busy_ms = max(1, int(remaining * 1000))
+                conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+            else:
+                conn.execute(f"PRAGMA busy_timeout={original_busy}")
+            attempts_made = attempt + 1
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                return attempts_made
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
+                if not is_sqlite_busy_error(exc):
+                    raise
+                if attempt >= extra_retries:
+                    break
+                remaining = deadline - float(now())
+                if remaining <= 0:
+                    break
+                delay = min(cap, base * (2 ** attempt))
+                pause(min(delay, remaining))
+        assert last_exc is not None
+        elapsed = max(0.0, float(now()) - started)
+        raise DbBusyRetryExhausted(
+            str(last_exc), attempts=attempts_made, elapsed_seconds=elapsed
+        ) from last_exc
+    finally:
+        try:
+            conn.execute(f"PRAGMA busy_timeout={original_busy}")
+        except sqlite3.Error:
+            pass
 
 
 def encode_ingest_batch(events: list[dict[str, Any]]) -> bytes:
