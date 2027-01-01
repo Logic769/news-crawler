@@ -39,6 +39,7 @@ from lxml import etree
 
 import analysis_contract
 import article_archive
+import reconcile_outbox
 from gne import GeneralNewsExtractor
 from gne.netguard import UnsafeUrlError, ensure_url_allowed
 from html_sanitize import sanitize_body_html
@@ -565,7 +566,7 @@ def write_transaction(conn: sqlite3.Connection):
             raise
         conn.execute("RELEASE news_write")
         return
-    conn.execute("BEGIN IMMEDIATE")
+    analysis_contract.begin_immediate_with_retry(conn)
     try:
         yield
     except BaseException:
@@ -3843,7 +3844,7 @@ def save_article(
     if not content_hash and content:
         content_hash = content_hash_for(title or list_title, content)
     if commit and not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
+        analysis_contract.begin_immediate_with_retry(conn)
     try:
         conn.execute(
         """
@@ -5867,6 +5868,7 @@ def cmd_drain_outbox(args: argparse.Namespace) -> int:
                 backoff_max=args.backoff_max,
                 max_attempts=args.max_attempts,
                 timeout=args.timeout,
+                total_timeout=getattr(args, "total_timeout", None),
                 jitter_ratio=args.jitter_ratio,
                 lock_file=args.lock_file,
                 ingest_path=args.ingest_path,
@@ -5901,6 +5903,7 @@ def cmd_drain_outbox(args: argparse.Namespace) -> int:
             backoff_max=args.backoff_max,
             max_attempts=args.max_attempts,
             timeout=args.timeout,
+            total_timeout=getattr(args, "total_timeout", None),
             jitter_ratio=args.jitter_ratio,
             lock_file=args.lock_file,
             ingest_path=args.ingest_path,
@@ -5921,6 +5924,11 @@ def cmd_drain_outbox(args: argparse.Namespace) -> int:
         return 2
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
     return 1 if summary.get("errors") else 0
+
+
+def cmd_reconcile_outbox(args: argparse.Namespace) -> int:
+    """Read-only outbox reconciliation / dry-run repair plan (no writes)."""
+    return reconcile_outbox.run_namespace(args)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -5967,6 +5975,7 @@ def build_parser() -> argparse.ArgumentParser:
     drain_parser.add_argument("--backoff-max", type=float, default=None)
     drain_parser.add_argument("--max-attempts", type=int, default=None)
     drain_parser.add_argument("--timeout", type=float, default=None)
+    drain_parser.add_argument("--total-timeout", type=float, default=None)
     drain_parser.add_argument("--jitter-ratio", type=float, default=None)
     drain_parser.add_argument("--lock-file", default=None)
     drain_parser.add_argument("--ingest-path", default=None)
@@ -5988,6 +5997,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     drain_parser.add_argument("--limit", type=int, default=50)
     drain_parser.set_defaults(func=cmd_drain_outbox)
+
+    reconcile_parser = subparsers.add_parser(
+        "reconcile-outbox",
+        help="只读汇总 outbox 对账并生成脱敏 dry-run 修复计划",
+    )
+    reconcile_outbox.add_cli_arguments(reconcile_parser)
+    reconcile_parser.set_defaults(func=cmd_reconcile_outbox)
 
     return parser
 

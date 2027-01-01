@@ -412,7 +412,7 @@ class ReadinessGateTests(unittest.TestCase):
         self.assertTrue(args.outbox_readiness_gate)
         self.assertEqual(args.outbox_readiness_path, "/v1/ingest/readiness")
         self.assertEqual(args.outbox_readiness_timeout, 5.0)
-        self.assertTrue(args.outbox_readiness_require_schema_v2)
+        self.assertFalse(args.outbox_readiness_require_schema_v2)
         self.assertEqual(args.outbox_readiness_max_pending_age, 1800)
         self.assertEqual(args.outbox_readiness_max_pending_count, 1000)
         self.assertEqual(args.outbox_readiness_dead_window, 3600)

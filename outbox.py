@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import datetime as dt
 import email.utils
@@ -24,6 +25,11 @@ from file_lock import FileLock
 
 LOG = logging.getLogger("outbox")
 DB_BUSY_TIMEOUT_MS = 30000
+DEFAULT_TOTAL_TIMEOUT_SECONDS = 30.0
+_MONOTONIC = time.monotonic
+_ROUND_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "outbox_round_deadline", default=None
+)
 RETRYABLE_REASONS = {
     "rate_limited",
     "timeout",
@@ -142,12 +148,13 @@ class DrainConfig:
     backoff_max: float = 3600.0
     max_attempts: int = 8
     timeout: float = 10.0
+    total_timeout: float = DEFAULT_TOTAL_TIMEOUT_SECONDS
     jitter_ratio: float = 0.2
     lock_file: str | None = None
     ingest_path: str = "/v1/ingest/articles"
     max_batch_bytes: int = analysis_contract.DEFAULT_MAX_BATCH_BYTES
     max_event_bytes: int = analysis_contract.DEFAULT_MAX_EVENT_BYTES
-    event_schema: str = "auto"
+    event_schema: str = "v1"
     capabilities_path: str = analysis_contract.CAPABILITIES_PATH
     schema_negotiation_ttl: int = 300
 
@@ -164,6 +171,8 @@ class DrainConfig:
             raise ValueError("max_attempts 必须在 1-100 之间")
         if not 0.1 <= self.timeout <= 300:
             raise ValueError("timeout 必须在 0.1-300 秒之间")
+        if not 0.1 <= self.total_timeout <= 3600:
+            raise ValueError("total_timeout 必须在 0.1-3600 秒之间")
         if not 0.0 <= self.jitter_ratio <= 1.0:
             raise ValueError("jitter_ratio 必须在 0-1 之间")
         if not self.ingest_path.startswith("/") or "?" in self.ingest_path:
@@ -197,6 +206,9 @@ class DrainConfig:
             "backoff_max": _env_float("OUTBOX_BACKOFF_MAX_SECONDS", 3600.0, 0.1, 86400 * 7),
             "max_attempts": _env_int("OUTBOX_MAX_ATTEMPTS", 8, 1, 100),
             "timeout": _env_float("OUTBOX_TIMEOUT_SECONDS", 10.0, 0.1, 300),
+            "total_timeout": _env_float(
+                "OUTBOX_TOTAL_TIMEOUT_SECONDS", DEFAULT_TOTAL_TIMEOUT_SECONDS, 0.1, 3600
+            ),
             "jitter_ratio": _env_float("OUTBOX_JITTER_RATIO", 0.2, 0.0, 1.0),
             "lock_file": _env_str("OUTBOX_LOCK_FILE", "") or None,
             "ingest_path": _env_str("OUTBOX_INGEST_PATH", "/v1/ingest/articles"),
@@ -206,7 +218,7 @@ class DrainConfig:
             "max_event_bytes": _env_int(
                 "OUTBOX_MAX_EVENT_BYTES", analysis_contract.DEFAULT_MAX_EVENT_BYTES, 1024, 8388608
             ),
-            "event_schema": _env_str("OUTBOX_EVENT_SCHEMA", "auto"),
+            "event_schema": analysis_contract.default_outbox_event_schema(),
             "capabilities_path": _env_str(
                 "OUTBOX_CAPABILITIES_PATH", analysis_contract.CAPABILITIES_PATH
             ),
@@ -368,6 +380,12 @@ def _payload_for(item: dict[str, Any], event_schema: str) -> dict[str, Any]:
     if event_schema == "v2":
         payload["payload_version"] = analysis_contract.ORDERED_PAYLOAD_VERSION
         payload["outbox_seq"] = int(item["seq"])
+        payload["event_schema_version"] = analysis_contract.EVENT_SCHEMA_VERSION_V2
+        payload["trace_id"] = analysis_contract.event_trace_id(
+            event_id=payload.get("event_id"),
+            seq=item["seq"],
+            content_hash=payload.get("content_hash"),
+        )
     else:
         payload["payload_version"] = analysis_contract.LEGACY_PAYLOAD_VERSION
     return payload
@@ -384,7 +402,7 @@ def _build_send_batch(
     send_items: list[dict[str, Any]] = []
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        analysis_contract.begin_immediate_with_retry(conn)
         for item in claimed:
             seq = int(item["seq"])
             if conn.execute(
@@ -612,6 +630,8 @@ def _build_send_batch(
                     "event_id": item["event_id"],
                     "article_id": item["article_id"],
                     "attempts": int(item["attempts"]),
+                    "previous_attempts": max(0, int(item["attempts"]) - 1),
+                    "previous_first_attempt_at": item.get("first_attempt_at"),
                     "replay_count": int(item.get("replay_count") or 0),
                     "lease_owner": owner,
                     "payload_base": payload_base,
@@ -626,7 +646,55 @@ def _build_send_batch(
     return send_items
 
 
-def _post_batch(config: DrainConfig, payloads: list[dict[str, Any]]) -> dict[str, Any]:
+def _budget_deadline(config: DrainConfig, round_deadline: float | None) -> float:
+    """Per-request deadline = min(single-timeout, remaining round budget)."""
+    now = float(_MONOTONIC())
+    deadline = now + float(config.timeout)
+    if round_deadline is not None:
+        deadline = min(deadline, float(round_deadline))
+    if not round_deadline:
+        deadline = min(deadline, now + float(config.total_timeout))
+    return deadline
+
+
+def _set_response_timeout(response: Any, seconds: float) -> None:
+    try:
+        sock = response.fp.raw._sock
+    except AttributeError:
+        return
+    if sock is None or not hasattr(sock, "settimeout"):
+        return
+    try:
+        sock.settimeout(max(0.001, float(seconds)))
+    except OSError:
+        return
+
+
+def _read_bounded(response: Any, max_bytes: int, deadline: float) -> bytes:
+    """Read a response body incrementally; raise TimeoutError at the deadline."""
+    chunks: list[bytes] = []
+    total = 0
+    reader = getattr(response, "read1", None)
+    if reader is None:
+        reader = response.read
+    while total < max_bytes:
+        remaining = deadline - float(_MONOTONIC())
+        if remaining <= 0:
+            raise TimeoutError("response total timeout budget exceeded")
+        _set_response_timeout(response, remaining)
+        chunk = reader(min(65536, max_bytes - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
+def _post_batch(
+    config: DrainConfig, payloads: list[dict[str, Any]], deadline: float | None = None
+) -> dict[str, Any]:
+    if deadline is None:
+        deadline = _ROUND_DEADLINE.get()
     body = _encode_batch(payloads)
     headers = {"Content-Type": "application/json"}
     if config.api_key:
@@ -640,9 +708,15 @@ def _post_batch(config: DrainConfig, payloads: list[dict[str, Any]]) -> dict[str
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _NoRedirectHandler()
     )
+    request_deadline = _budget_deadline(config, deadline)
     try:
-        with opener.open(request, timeout=config.timeout) as response:
-            raw = response.read(4_000_000).decode("utf-8", "replace")
+        remaining = request_deadline - float(_MONOTONIC())
+        if remaining <= 0:
+            raise TimeoutError("request total timeout budget exceeded")
+        with opener.open(request, timeout=max(0.001, remaining)) as response:
+            raw = _read_bounded(response, 4_000_000, request_deadline).decode(
+                "utf-8", "replace"
+            )
             headers = {
                 str(key).lower(): str(value)
                 for key, value in (response.headers or {}).items()
@@ -650,7 +724,9 @@ def _post_batch(config: DrainConfig, payloads: list[dict[str, Any]]) -> dict[str
             return {"status": int(response.status), "headers": headers, "raw": raw}
     except urllib.error.HTTPError as exc:
         try:
-            raw = exc.read(4_000_000).decode("utf-8", "replace")
+            raw = _read_bounded(exc, 4_000_000, request_deadline).decode(
+                "utf-8", "replace"
+            )
         except Exception:
             raw = ""
         try:
@@ -674,7 +750,9 @@ def _post_batch(config: DrainConfig, payloads: list[dict[str, Any]]) -> dict[str
         return {"status": None, "headers": {}, "raw": "", "transport_error": code}
 
 
-def _probe_capabilities(config: DrainConfig) -> dict[str, Any]:
+def _probe_capabilities(
+    config: DrainConfig, *, deadline: float | None = None
+) -> dict[str, Any]:
     """GET the receiver capabilities endpoint and classify the result.
 
     Returns {"schema": "v1"|"v2"|None, "error": code|None}. Only 404/405 or a
@@ -690,10 +768,16 @@ def _probe_capabilities(config: DrainConfig) -> dict[str, Any]:
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _NoRedirectHandler()
     )
+    request_deadline = _budget_deadline(config, deadline)
     try:
-        with opener.open(request, timeout=config.timeout) as response:
+        remaining = request_deadline - float(_MONOTONIC())
+        if remaining <= 0:
+            raise TimeoutError("capabilities total timeout budget exceeded")
+        with opener.open(request, timeout=max(0.001, remaining)) as response:
             status = int(response.status)
-            raw = response.read(1_000_000).decode("utf-8", "replace")
+            raw = _read_bounded(response, 1_000_000, request_deadline).decode(
+                "utf-8", "replace"
+            )
     except urllib.error.HTTPError as exc:
         status = int(exc.code)
         try:
@@ -765,7 +849,9 @@ def _probe_capabilities(config: DrainConfig) -> dict[str, Any]:
     return {"schema": "v1", "error": None, "http_status": 200, "started": True}
 
 
-def _resolve_event_schema(config: DrainConfig) -> dict[str, Any]:
+def _resolve_event_schema(
+    config: DrainConfig, *, deadline: float | None = None
+) -> dict[str, Any]:
     """Resolve the wire event schema per OUTBOX_EVENT_SCHEMA (auto/v1/v2)."""
     if config.event_schema == "v1":
         return {"schema": "v1", "error": None, "mode": "v1"}
@@ -776,7 +862,7 @@ def _resolve_event_schema(config: DrainConfig) -> dict[str, Any]:
         if entry is not None and entry[0] > time.monotonic():
             cached = entry[1]
     if cached is None:
-        probe = _probe_capabilities(config)
+        probe = _probe_capabilities(config, deadline=deadline)
         if probe.get("error"):
             return {"schema": None, "error": str(probe["error"]), "mode": config.event_schema}
         schema = str(probe.get("schema") or "v1")
@@ -1030,7 +1116,10 @@ def _apply_outcomes(
 ) -> None:
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        analysis_contract.begin_immediate_with_retry(conn)
+        pending_counts: dict[str, int] = {"delivered": 0, "dead": 0, "retried": 0}
+        pending_dead: list[tuple[str, str]] = []
+        pending_events: list[dict[str, Any]] = []
         for item, action, error_code, error_summary, retry_after, error_kind, http_status in outcomes:
             seq = int(item["seq"])
             attempts = int(item["attempts"])
@@ -1047,8 +1136,8 @@ def _apply_outcomes(
                     payload_bytes=payload_bytes,
                 )
                 if changed:
-                    summary["delivered"] += 1
-                    summary["events"].append(
+                    pending_counts["delivered"] += 1
+                    pending_events.append(
                         {"seq": seq, "event_id": item["event_id"], "article_id": item["article_id"],
                          "status": "delivered", "payload_bytes": payload_bytes}
                     )
@@ -1070,9 +1159,9 @@ def _apply_outcomes(
                     dead_at=now,
                 )
                 if changed:
-                    summary["dead"] += 1
-                    _note_dead(summary, code64, kind)
-                    summary["events"].append(
+                    pending_counts["dead"] += 1
+                    pending_dead.append((code64, kind))
+                    pending_events.append(
                         {"seq": seq, "event_id": item["event_id"], "article_id": item["article_id"],
                          "status": "dead", "error_code": code64, "error_kind": kind,
                          "payload_bytes": payload_bytes}
@@ -1095,13 +1184,18 @@ def _apply_outcomes(
                 payload_bytes=payload_bytes,
             )
             if changed:
-                summary["retried"] += 1
-                summary["events"].append(
+                pending_counts["retried"] += 1
+                pending_events.append(
                     {"seq": seq, "event_id": item["event_id"], "article_id": item["article_id"],
                      "status": "pending", "next_attempt_at": next_at, "error_code": error_code,
                      "payload_bytes": payload_bytes}
                 )
         conn.commit()
+        for code64, kind in pending_dead:
+            _note_dead(summary, code64, kind)
+        for key, value in pending_counts.items():
+            summary[key] += value
+        summary["events"].extend(pending_events)
     except Exception:
         conn.rollback()
         raise
@@ -1123,7 +1217,7 @@ def _renew_leases(
     until = analysis_contract.format_utc(base + dt.timedelta(seconds=lease_seconds))
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        analysis_contract.begin_immediate_with_retry(conn)
         conn.executemany(
             "UPDATE article_outbox SET lease_until = ? "
             "WHERE seq = ? AND status = 'inflight' AND lease_owner = ?",
@@ -1202,6 +1296,75 @@ def _handle_413(
         )
 
 
+def _release_unsent_to_pending(
+    db_path: str,
+    items: list[dict[str, Any]],
+    owner: str,
+    summary: dict[str, Any],
+    config: DrainConfig,
+    now_dt: dt.datetime,
+    now_s: str,
+    rng: random.Random,
+) -> None:
+    """Release budget-truncated events without consuming an attempt or dead-lettering."""
+    conn = _connect(db_path)
+    pending_events: list[dict[str, Any]] = []
+    try:
+        analysis_contract.begin_immediate_with_retry(conn)
+        for item in items:
+            seq = int(item["seq"])
+            prior_attempts = int(
+                item.get("previous_attempts", max(0, int(item.get("attempts", 1)) - 1))
+            )
+            prior_first = item.get("previous_first_attempt_at")
+            delay = analysis_contract.backoff_delay(
+                prior_attempts + 1,
+                config.backoff_base,
+                config.backoff_max,
+                rng,
+                config.jitter_ratio,
+            )
+            next_at = analysis_contract.format_utc(now_dt + dt.timedelta(seconds=delay))
+            changed = conn.execute(
+                "UPDATE article_outbox SET status = 'pending', attempts = ?, "
+                "first_attempt_at = ?, next_attempt_at = ?, lease_owner = NULL, "
+                "lease_until = NULL, last_error_code = 'timeout', "
+                "last_error_summary = ?, last_error_kind = NULL, "
+                "last_http_status = NULL, updated_at = ? "
+                "WHERE seq = ? AND status = 'inflight' AND lease_owner = ?",
+                (
+                    prior_attempts,
+                    prior_first,
+                    next_at,
+                    "total_timeout_budget_exceeded",
+                    now_s,
+                    seq,
+                    owner,
+                ),
+            ).rowcount
+            if changed:
+                pending_events.append(
+                    {
+                        "seq": seq,
+                        "event_id": item["event_id"],
+                        "article_id": item["article_id"],
+                        "status": "pending",
+                        "next_attempt_at": next_at,
+                        "error_code": "timeout",
+                        "payload_bytes": item.get("payload_bytes"),
+                    }
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    if pending_events:
+        summary["retried"] += len(pending_events)
+        summary["events"].extend(pending_events)
+
+
 def _send_batch(
     config: DrainConfig,
     db_path: str,
@@ -1217,10 +1380,20 @@ def _send_batch(
 ) -> None:
     schema = str(state["schema"])
     payloads = [_payload_for(item, schema) for item in items]
+    deadline = state.get("deadline")
+    if deadline is not None and float(_MONOTONIC()) >= float(deadline):
+        _release_unsent_to_pending(
+            db_path, items, owner, summary, config, now_dt, now_s, rng
+        )
+        return
     _renew_leases(
         db_path, owner, [int(item["seq"]) for item in items], now_dt, config.lease_seconds
     )
-    response = _post_batch(config, payloads)
+    token = _ROUND_DEADLINE.set(deadline)
+    try:
+        response = _post_batch(config, payloads)
+    finally:
+        _ROUND_DEADLINE.reset(token)
     summary["requests_sent"] += 1
     summary["bytes_sent"] += _batch_bytes(payloads)
     if bisect_depth > 0:
@@ -1320,7 +1493,8 @@ def drain_once(
         summary["skipped_locked"] = True
         return summary
     try:
-        resolved = _resolve_event_schema(config)
+        round_deadline = float(_MONOTONIC()) + float(config.total_timeout)
+        resolved = _resolve_event_schema(config, deadline=round_deadline)
         if resolved.get("error"):
             summary["errors"].append({"code": resolved["error"]})
             return summary
@@ -1331,7 +1505,7 @@ def drain_once(
         )
         conn = _connect(db_path)
         try:
-            conn.execute("BEGIN IMMEDIATE")
+            analysis_contract.begin_immediate_with_retry(conn)
             summary["reaped"] = conn.execute(
                 "UPDATE article_outbox SET status = 'pending', lease_owner = NULL, "
                 "lease_until = NULL, next_attempt_at = NULL, last_error_code = 'lease_expired', "
@@ -1424,6 +1598,7 @@ def drain_once(
             "schema": schema,
             "allow_fallback": config.event_schema == "auto",
             "fell_back": False,
+            "deadline": round_deadline,
         }
         for batch in batches:
             _send_batch(
@@ -1731,7 +1906,7 @@ def replay_dead_events(
     now_s = analysis_contract.format_utc(now_dt.astimezone(dt.timezone.utc))
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        analysis_contract.begin_immediate_with_retry(conn)
         plan = _plan_dead_with_conn(
             conn, event_ids=event_ids, all_dead=all_dead, limit=limit
         )
