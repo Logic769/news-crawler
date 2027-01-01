@@ -2284,6 +2284,10 @@ def replay_dead_events(
 
     dry_run=True is read-only. Requeue is CAS-guarded (WHERE status='dead') in a
     single BEGIN IMMEDIATE transaction so concurrent replays only requeue once.
+    If requeueing would collide with idx_article_outbox_active (an active
+    pending/inflight row with the same namespace/article/hash/version already
+    exists), the UPDATE raises sqlite3.IntegrityError and the single transaction
+    rolls back the whole batch; active rows and all dead rows stay unchanged.
     """
     if dry_run:
         return plan_replay_dead(db_path, event_ids=event_ids, all_dead=all_dead, limit=limit)

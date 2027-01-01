@@ -33,6 +33,8 @@ from news_crawler import (
     init_db,
     load_config,
     resolve_config_path,
+    sync_article_analysis_state,
+    write_transaction,
 )
 from url_extract import close_thread_browser, extract_article
 
@@ -242,11 +244,26 @@ def backfill(
                 print(f"  [失败] {source} {analysis_contract.sanitize_url_for_log(url)}")
                 continue
             try:
-                cursor = conn.execute(_UPDATE_SQL, (raw_content, source, url))
-                conn.commit()
+                # raw_content 是 analysis_hash/outbox 的优先输入：回填后必须在
+                # 同一写事务内刷新分析指纹并按需写事件，否则下游会一直看到
+                # 基于旧空 raw_content 的过期 hash 且收不到变更事件。
+                # write_transaction 负责 BEGIN IMMEDIATE / 提交，异常时整体
+                # 回滚（raw_content 与分析状态不会只落一半）。
+                with write_transaction(conn):
+                    cursor = conn.execute(_UPDATE_SQL, (raw_content, source, url))
+                    if cursor.rowcount:
+                        # 回填不是一次 crawl/API extract，run_id 不伪造，保持 NULL；
+                        # origin 使用契约保留的 backfill 值。
+                        sync_article_analysis_state(
+                            conn,
+                            source,
+                            url,
+                            run_id=None,
+                            origin="backfill",
+                        )
             except sqlite3.Error as exc:  # 单行写库失败不中止整批
-                # commit 阶段失败时 UPDATE 可能仍留在事务里，best-effort 回滚，
-                # 避免后续某次 commit 把本已计为失败的行一并提交。
+                # write_transaction 已在异常时回滚整个事务；这里仍兜底 rollback，
+                # 防止连接上残留失败事务影响后续行。
                 try:
                     conn.rollback()
                 except sqlite3.Error:
