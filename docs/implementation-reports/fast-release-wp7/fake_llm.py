@@ -1,4 +1,5 @@
 """Local fake OpenAI-compatible /chat/completions server for WP7 (loopback only)."""
+
 from __future__ import annotations
 
 import argparse
@@ -14,8 +15,12 @@ LOCK = threading.Lock()
 RECORD_PATH: Path
 STATE_PATH: Path
 STATS: dict[str, Any] = {
-    "requests": 0, "by_schema": {}, "by_status": {}, "in_flight": 0,
-    "max_in_flight": 0, "started_at": time.time(),
+    "requests": 0,
+    "by_schema": {},
+    "by_status": {},
+    "in_flight": 0,
+    "max_in_flight": 0,
+    "started_at": time.time(),
 }
 
 
@@ -55,9 +60,9 @@ def detect_schema(system: str, user: str) -> str:
         return "tags"
     if "value_score" in system:
         return "value"
-    if "字段名" in system or "\"fields\"" in system:
+    if "字段名" in system or '"fields"' in system:
         return "extract"
-    if "\"score\"" in system or "'score'" in system:
+    if '"score"' in system or "'score'" in system:
         return "relevance"
     return "unknown"
 
@@ -85,8 +90,13 @@ def build_content(schema: str, system: str, user: str, state: dict[str, Any]) ->
     if schema == "extract":
         return {"fields": {}}
     if schema == "value":
-        return {"category_fit": 80, "suggested_category": "project_application",
-                "value_score": 72, "reason": "合成价值评估", "evidence": "合成证据"}
+        return {
+            "category_fit": 80,
+            "suggested_category": "project_application",
+            "value_score": 72,
+            "reason": "合成价值评估",
+            "evidence": "合成证据",
+        }
     return {"ok": True}
 
 
@@ -162,11 +172,14 @@ class Handler(BaseHTTPRequestHandler):
             STATS["in_flight"] += 1
             STATS["max_in_flight"] = max(int(STATS["max_in_flight"]), int(STATS["in_flight"]))
         entry = {
-            "seq": seq, "ts": round(time.time(), 3), "schema": schema,
+            "seq": seq,
+            "ts": round(time.time(), 3),
+            "schema": schema,
             "model": str(body.get("model") if isinstance(body, dict) else ""),
             "has_auth": bool(self.headers.get("Authorization")),
             "stream": bool(body.get("stream")) if isinstance(body, dict) else False,
-            "system_chars": len(system), "user_chars": len(user),
+            "system_chars": len(system),
+            "user_chars": len(user),
         }
         try:
             delay = float(state.get("delay_seconds") or 0)
@@ -187,8 +200,11 @@ class Handler(BaseHTTPRequestHandler):
             if mode == "429":
                 entry.update({"status": 429})
                 append_record(entry)
-                self._send(429, {"error": {"message": "synthetic rate limited", "type": "rate_limit"}},
-                           {"Retry-After": str(state.get("retry_after") or 1)})
+                self._send(
+                    429,
+                    {"error": {"message": "synthetic rate limited", "type": "rate_limit"}},
+                    {"Retry-After": str(state.get("retry_after") or 1)},
+                )
                 return
             if mode == "400":
                 entry.update({"status": 400})
@@ -210,19 +226,22 @@ class Handler(BaseHTTPRequestHandler):
                 "total_tokens": max(2, (len(system) + len(user) + len(content_text)) // 4),
             }
             payload = {
-                "id": f"chatcmpl-fake-{seq}", "object": "chat.completion",
+                "id": f"chatcmpl-fake-{seq}",
+                "object": "chat.completion",
                 "created": int(time.time()),
                 "model": str(body.get("model") if isinstance(body, dict) else "fake-model"),
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": content_text},
-                             "finish_reason": "stop"}],
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": content_text}, "finish_reason": "stop"}
+                ],
                 "usage": usage,
             }
             self._send(200, payload)
         finally:
             with LOCK:
                 STATS["in_flight"] = max(0, int(STATS["in_flight"]) - 1)
-                STATS["by_status"][str(entry.get("status", 0))] = int(
-                    STATS["by_status"].get(str(entry.get("status", 0)), 0)) + 1
+                STATS["by_status"][str(entry.get("status", 0))] = (
+                    int(STATS["by_status"].get(str(entry.get("status", 0)), 0)) + 1
+                )
 
 
 def main() -> int:

@@ -608,7 +608,10 @@ class TotalTimeoutBudgetTests(unittest.TestCase):
             self.assertTrue(all(r["last_error_code"] == "timeout" for r in pending))
             self.assertTrue(all(r["next_attempt_at"] for r in pending))
             self.assertTrue(all(r["attempts"] == 0 for r in pending))
-            self.assertTrue(all(r["first_attempt_at"] is None for r in pending))
+            # The parent batch was already sent (HTTP 413): restoring the
+            # retry counter must not erase the first-send marker, otherwise a
+            # later snapshot change could rewrite this seq's hash in place.
+            self.assertTrue(all(r["first_attempt_at"] is not None for r in pending))
 
     def test_budget_truncation_does_not_consume_attempt_when_max_attempts_is_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -48,6 +48,10 @@ DEFAULT_ITERATIONS = 40
 DEFAULT_WARMUP = 5
 DEFAULT_WRITE_ROUNDS = 20
 WRITE_BATCH_SIZE = 10
+LIST_PAGE_SIZE = 20
+LIST_PAGE10 = 10
+# page 10 with 20 rows/page needs rows 181..200 to exist up front.
+MIN_OK_ROWS_FOR_PAGE10 = LIST_PAGE_SIZE * LIST_PAGE10
 TARGETS_MS = {
     "list_default": 200.0,
     "list_page10": 200.0,
@@ -113,14 +117,17 @@ def percentile(values: list[float], pct: float) -> float | None:
 def stats(samples: list[float], *, errors: int = 0, warmup: int = 0) -> dict[str, Any]:
     total = len(samples) + errors
     ordered = sorted(samples)
+    p50 = percentile(samples, 50)
+    p95 = percentile(samples, 95)
+    p99 = percentile(samples, 99)
     return {
         "samples": len(samples),
         "errors": errors,
         "error_rate": round(errors / total, 6) if total else 0.0,
         "mean_ms": round(sum(samples) / len(samples), 4) if samples else None,
-        "p50_ms": round(percentile(samples, 50), 4) if samples else None,
-        "p95_ms": round(percentile(samples, 95), 4) if samples else None,
-        "p99_ms": round(percentile(samples, 99), 4) if samples else None,
+        "p50_ms": round(p50, 4) if p50 is not None else None,
+        "p95_ms": round(p95, 4) if p95 is not None else None,
+        "p99_ms": round(p99, 4) if p99 is not None else None,
         "min_ms": round(ordered[0], 4) if ordered else None,
         "max_ms": round(ordered[-1], 4) if ordered else None,
         "warmup": warmup,
@@ -156,16 +163,42 @@ def _file_size(path: Path) -> int:
     return path.stat().st_size if path.exists() else 0
 
 
-def db_size(db_path: Path) -> dict[str, Any]:
-    conn = sqlite3.connect(db_path)
-    try:
+def _conn_busy_timeout(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+
+
+def db_size(
+    db_path: Path,
+    *,
+    conn: sqlite3.Connection | None = None,
+    busy_timeout_ms: int | None = None,
+) -> dict[str, Any]:
+    """Report DB file/pragma sizes; busy_timeout comes from the tested connection.
+
+    busy_timeout is per-connection, not a database property. A freshly opened
+    sqlite3 connection always defaults to 5000ms and would misreport the
+    benchmark's configured connection timeout (e.g. 30000ms).
+    """
+    if conn is not None:
         page_count = int(conn.execute("PRAGMA page_count").fetchone()[0])
         page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
         freelist = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
         journal = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
-        busy_timeout = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
-    finally:
-        conn.close()
+        busy_timeout = _conn_busy_timeout(conn)
+    else:
+        probe = sqlite3.connect(db_path)
+        try:
+            page_count = int(probe.execute("PRAGMA page_count").fetchone()[0])
+            page_size = int(probe.execute("PRAGMA page_size").fetchone()[0])
+            freelist = int(probe.execute("PRAGMA freelist_count").fetchone()[0])
+            journal = str(probe.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            busy_timeout = (
+                int(busy_timeout_ms)
+                if busy_timeout_ms is not None
+                else _conn_busy_timeout(probe)
+            )
+        finally:
+            probe.close()
     db_bytes = _file_size(db_path)
     wal_bytes = _file_size(Path(str(db_path) + "-wal"))
     shm_bytes = _file_size(Path(str(db_path) + "-shm"))
@@ -180,6 +213,15 @@ def db_size(db_path: Path) -> dict[str, Any]:
         "journal_mode": journal,
         "busy_timeout_ms": busy_timeout,
     }
+
+
+def _tested_read_busy_timeout(db_path: Path) -> int:
+    """busy_timeout of the read connections query_articles/get_article open."""
+    probe = news_db.connect(str(db_path), read_only=True)
+    try:
+        return _conn_busy_timeout(probe)
+    finally:
+        probe.close()
 
 
 def build_dataset(db_path: Path, *, seed: int, rows_count: int) -> tuple[list[dict[str, Any]], str]:
@@ -215,6 +257,7 @@ def benchmark_legacy_migration(base_dir: Path, *, seed: int, rows_count: int) ->
     rows = wb.generate_rows(seed, rows_count)
     seed_conn = sqlite3.connect(db_path)
     try:
+        seed_conn.execute(f"PRAGMA busy_timeout={news_crawler.DB_BUSY_TIMEOUT_MS}")
         seed_conn.execute(LEGACY_ARTICLES_SQL)
         placeholders = ", ".join("?" for _ in LEGACY_COLUMNS)
         legacy_columns_sql = ", ".join(LEGACY_COLUMNS)
@@ -224,13 +267,15 @@ def benchmark_legacy_migration(base_dir: Path, *, seed: int, rows_count: int) ->
         )
         seed_conn.execute("PRAGMA user_version = 10")
         seed_conn.commit()
+        seed_busy_timeout = _conn_busy_timeout(seed_conn)
     finally:
         seed_conn.close()
-    before = db_size(db_path)
+    before = db_size(db_path, busy_timeout_ms=seed_busy_timeout)
     started = time.perf_counter()
     conn = news_crawler.init_db(str(db_path))
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     try:
+        migration_busy_timeout = _conn_busy_timeout(conn)
         user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         article_count = int(conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0])
         filled = int(conn.execute("SELECT COUNT(*) FROM articles WHERE article_id IS NOT NULL").fetchone()[0])
@@ -238,7 +283,7 @@ def benchmark_legacy_migration(base_dir: Path, *, seed: int, rows_count: int) ->
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         conn.close()
-    after = db_size(db_path)
+    after = db_size(db_path, busy_timeout_ms=migration_busy_timeout)
     return {
         "legacy_schema": "v10-articles-minimal",
         "legacy_rows": rows_count,
@@ -336,7 +381,14 @@ def run_benchmark(
     try:
         db_path = tmp / "news.db"
         rows, digest = build_dataset(db_path, seed=seed, rows_count=rows_count)
-        db_initial = db_size(db_path)
+        ok_rows = sum(1 for row in rows if row["status"] == "ok")
+        if ok_rows < MIN_OK_ROWS_FOR_PAGE10:
+            raise ValueError(
+                f"合成数据只有 {ok_rows} 条 ok 文章，不足第 {LIST_PAGE10} 页"
+                f"（每页 {LIST_PAGE_SIZE} 条，需 >= {MIN_OK_ROWS_FOR_PAGE10} 条）"
+                "分页校验所需；请增大 --rows，不要依赖后续写入补足"
+            )
+        db_initial = db_size(db_path, busy_timeout_ms=_tested_read_busy_timeout(db_path))
         detail_id = str(rows[0]["article_id"])
         source = wb.SOURCES[7]
         default_tz = "Asia/Shanghai"
@@ -352,7 +404,7 @@ def run_benchmark(
                 "deadline_to": None,
                 "q": None,
                 "page": 1,
-                "page_size": 20,
+                "page_size": LIST_PAGE_SIZE,
                 "order": "published_desc",
                 "include_content": False,
             }
@@ -361,7 +413,7 @@ def run_benchmark(
 
         scenarios: dict[str, Callable[[], Any]] = {
             "list_default": lambda: q(),
-            "list_page10": lambda: q(page=10, page_size=20),
+            "list_page10": lambda: q(page=LIST_PAGE10, page_size=LIST_PAGE_SIZE),
             "detail": lambda: news_db.get_article(str(db_path), detail_id, timezones=timezones, default_tz=default_tz),
             "filter_source": lambda: q(source=source),
             "filter_published_range": lambda: q(published_from="2026-03-01", published_to="2026-05-01"),
@@ -376,7 +428,7 @@ def run_benchmark(
         timings: dict[str, Any] = {
             name: time_call(fn, warmup=warmup, iterations=iterations) for name, fn in scenarios.items()
         }
-        db_after_reads = db_size(db_path)
+        db_after_reads = db_size(db_path, busy_timeout_ms=_tested_read_busy_timeout(db_path))
         explain = explain_scenarios(db_path, detail_id=detail_id, source=source)
 
         conn = sqlite3.connect(db_path)
@@ -384,8 +436,11 @@ def run_benchmark(
         write_samples: list[float] = []
         write_errors = 0
         payload_bytes = 0
+        amp_rows_written = 0
+        amp_rounds = 0
         outbox_before = 0
-        db_before_writes = db_size(db_path)
+        db_before_writes = db_size(db_path, conn=conn)
+        write_busy_timeout = _conn_busy_timeout(conn)
         try:
             outbox_before = int(conn.execute("SELECT COUNT(*) FROM article_outbox").fetchone()[0])
             for round_index in range(warmup + write_rounds):
@@ -414,17 +469,23 @@ def run_benchmark(
                                 namespace="news",
                             )
                     elapsed = (time.perf_counter() - start) * 1000.0
+                    # Write-amplification numerator (file/WAL growth) and
+                    # denominator (logical payload/rows) must cover the same
+                    # successful rounds: warmup is included here but remains
+                    # excluded from latency samples below.
+                    payload_bytes += round_title_bytes + round_content_bytes
+                    amp_rows_written += WRITE_BATCH_SIZE
+                    amp_rounds += 1
                     if round_index >= warmup:
                         write_samples.append(elapsed)
-                        payload_bytes += round_title_bytes + round_content_bytes
                 except Exception:
                     write_errors += 1
             outbox_after = int(conn.execute("SELECT COUNT(*) FROM article_outbox").fetchone()[0])
-            db_after_batch_open = db_size(db_path)
+            db_after_batch_open = db_size(db_path, conn=conn)
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         finally:
             conn.close()
-        db_after_batch_closed = db_size(db_path)
+        db_after_batch_closed = db_size(db_path, busy_timeout_ms=write_busy_timeout)
         timings["batch_write_10"] = stats(write_samples, errors=write_errors, warmup=warmup)
         timings["batch_write_10"].update({
             "rows_per_batch": WRITE_BATCH_SIZE,
@@ -440,7 +501,8 @@ def run_benchmark(
                 (db_after_batch_open["total_bytes"] - db_before_writes["total_bytes"]) / payload_bytes, 4
             ) if payload_bytes else None,
             "outbox_rows_added": outbox_after - outbox_before,
-            "rows_written": len(write_samples) * WRITE_BATCH_SIZE,
+            "rows_written": amp_rows_written,
+            "rounds_included": amp_rounds,
         }
 
         # Correctness checks (result shapes only, no content output).
@@ -449,8 +511,8 @@ def run_benchmark(
         assert data[0].get("content") is None
         detail = news_db.get_article(str(db_path), detail_id, timezones=timezones, default_tz=default_tz)
         assert detail is not None and "content" in detail
-        page10, meta10 = q(page=10, page_size=20)
-        assert len(page10) == 20 and int(meta10["page"]) == 10
+        page10, meta10 = q(page=LIST_PAGE10, page_size=LIST_PAGE_SIZE)
+        assert len(page10) == LIST_PAGE_SIZE and int(meta10["page"]) == LIST_PAGE10
         kw, kw_meta = q(q="人工智能")
         assert int(kw_meta["total"]) > 0
         checks = {
@@ -499,6 +561,7 @@ def run_benchmark(
                 "write_rounds": write_rounds,
                 "rows_per_batch": WRITE_BATCH_SIZE,
                 "legacy_rows": legacy_rows,
+                "sqlite_busy_timeout_ms": write_busy_timeout,
             },
             "legacy_migration": legacy,
             "timings_ms": timings,

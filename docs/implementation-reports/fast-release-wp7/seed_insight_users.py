@@ -1,4 +1,5 @@
 """Create synthetic users in an isolated insight DB (passwords via stdin, never logged)."""
+
 from __future__ import annotations
 
 import json

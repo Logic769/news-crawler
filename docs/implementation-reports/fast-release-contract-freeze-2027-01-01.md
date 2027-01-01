@@ -107,7 +107,7 @@
 ### 4.2 news-insight（`news-insight-openapi.json`，Base `/v1`，50 paths）
 
 **核心路由分组（OpenAPI 全量 50 条路径）**
-- 认证/个人：`POST /v1/auth/login`、`GET /v1/auth/me`、`POST /v1/auth/logout`、`POST /v1/auth/change-password`（OpenAPI 路径由实现生成）、`GET/PATCH /v1/me/profile`、`GET/POST/DELETE /v1/me/favorites`、`POST /v1/me/favorites/batch-delete`、`GET/POST/DELETE /v1/me/history`、`GET/POST/DELETE /v1/me/search-history` 及 `/{history_id}/click`、`GET/PUT /v1/me/preferences`。
+- 认证/个人：`POST /v1/auth/login`、`GET /v1/auth/me`、`POST /v1/auth/logout`、`POST /v1/auth/password`（冻结 OpenAPI 路径）、`GET/PATCH /v1/me/profile`、`GET/POST/DELETE /v1/me/favorites`、`POST /v1/me/favorites/batch-delete`、`GET/POST/DELETE /v1/me/history`、`GET/POST/DELETE /v1/me/search-history` 及 `/{history_id}/click`、`GET/PUT /v1/me/preferences`。
 - 文章/检索：`GET /v1/articles`、`GET /v1/articles/{article_id}`、`GET/POST /v1/articles/{article_id}/checklist`、`GET /v1/search`、`GET /v1/categories(/stats)`、`GET /v1/industries`、`GET /v1/tags(/stats)`、`GET /v1/sources`、`GET /v1/extractions`、`GET /v1/schemas`、`GET /v1/recommendations`、`GET /v1/todos`。
 - 作业/分析：`POST /v1/analyze`、`POST/GET /v1/jobs`、`GET /v1/jobs/{job_id}`、`GET /v1/jobs/{job_id}/stages`、`POST /v1/jobs/{job_id}/resume`、`GET /v1/runs`。
 - 入站/健康：`POST /v1/ingest/articles`、`GET /v1/ingest/capabilities`、`GET /v1/ingest/readiness`、`GET /health`、`GET /v1/health/details`、`GET /v1/stats/llm`、`GET /v1/stats/embeddings`。
@@ -227,7 +227,7 @@
 | `LLM_KILL_SWITCH` | 0/false | 全局 kill switch |
 | `LLM_PRICING_FILE` / `LLM_PRICE_*` / `LLM_BUDGET_*` | 空/0；`LLM_PRICE_CURRENCY=USD` | 价格与预算（全 0 = 关闭阈值）；`LLM_BUDGET_RESERVATION_TTL_SECONDS=300`、`CONCURRENCY_LEASE_SECONDS=300` |
 | `LLM_CIRCUIT_BREAKER_ENABLED` / `MIN_REQUESTS` / `ERROR_RATE` / `WINDOW` / `COOLDOWN` / `PROBE_TTL` | 1 / 5 / 0.6 / 60 / 30 / 0（自动） | 熔断 |
-| `STAGE_QUEUE_MODE` | off（`off|enqueue_only|worker`） | 持久阶段队列总开关 |
+| `STAGE_QUEUE_MODE` | off（`off\|enqueue_only\|worker`） | 持久阶段队列总开关 |
 | `STAGE_LEASE_SECONDS` / `HEARTBEAT_SECONDS` / `REAPER_INTERVAL_SECONDS` | 60 / 20 / 30 | lease 参数 |
 | `STAGE_CLAIM_BATCH` / `CLAIM_BUSY_TIMEOUT_MS` / `CLAIM_MAX_BUSY_RETRIES` | 4 / 3000 / 10 | claim |
 | `STAGE_HEARTBEAT_BUSY_TIMEOUT_MS` / `PERSIST_BUSY_TIMEOUT_MS` / `PERSIST_MAX_RETRIES` | 1000 / 5000 / 5 | 忙重试 |
@@ -244,7 +244,7 @@
 | `JOB_AUTO_RECOVERY_ENABLED` / `INTERVAL_SECONDS` / `MAX_ATTEMPTS` | 0 / 15 / 3 | 暂停作业自动恢复默认关 |
 | `STAGE_INPUT_BUDGET_MODE` / `STAGE_INPUT_NORMALIZE_MODE` | legacy / off | 输入预算/规范化；`STAGE_BUDGET_{TAG,RELEVANCE,EXTRACT,VALUE,EMBEDDING}_{CHARS,TOKENS}` 全 0（继承） |
 | `NEAR_DUPLICATE_HINTS_ENABLED` / `SIMHASH_THRESHOLD` | 1 / 8 | 仅指标 |
-| `CLASSIFY_ENGINE_MODE` / `RELEVANCE_ENGINE_MODE` / `TAGS_ENGINE_MODE` / `VALUE_ENGINE_MODE` | legacy（`legacy|shadow|rules`） | WP6 阶段路由 |
+| `CLASSIFY_ENGINE_MODE` / `RELEVANCE_ENGINE_MODE` / `TAGS_ENGINE_MODE` / `VALUE_ENGINE_MODE` | legacy（`legacy\|shadow\|rules`） | WP6 阶段路由 |
 | `EXTRACTION_ENGINE_MODE` / `VALUE_SCORE_ACTIVE` | legacy / legacy | 抽取路由/价值分版本 |
 | `STAGE_ENGINE_CANARY_SOURCES/PERCENT` 及各阶段 `*_CANARY_SOURCES/PERCENT` | 空 / 空（空 percent 语义为 100%） | canary，仅在非 legacy 生效 |
 | `EXTRACTION_SHADOW_RETENTION_DAYS` / `ANALYSIS_SHADOW_RETENTION_DAYS` / `ANALYSIS_SHADOW_REF_KEY` | 7 / 7 / 空（不输出值） | shadow |
@@ -344,6 +344,6 @@
 - **news**：`news-openapi.json` SHA-256 `bcc45d40…4314b` 与 `news-schema.json` `217e924c…8ce3` **未变**（WP1 的 outbox 变更不改变现有 /v1 HTTP 合同与 SQLite schema）。
 - **news-insight OpenAPI**：51 paths / 18 schemas（原 50/18）；**additive 新增** `POST /v1/jobs/{job_id}/cancel`，无路径删除/既有路径 schema 破坏；新 SHA-256 `722b5050544f81b1c3cf4108942e87239b1bb02dc86a5f3dbf4208fd8e8e32db`。
 - **news-insight schema**：39 表 / 113 索引保持；仅 `llm_attempts` **additive 增列** `provider`、`operation`（WP3 成本账本）；新 SHA-256 `2b5fb4a34e3eb9dc872770d82a923e780a067bb89ed9e8cfe4b9c3c1ca103326`。
-- **共享 fixtures**：权威 v2/v1 与 Android/Web（工作树）逐字节一致，`shared-fixtures-sha256.json` 哈希不变（`7457e595…a424`）。
+- **共享 fixtures**：`shared-fixtures-sha256.json`（`7457e595…a424`）是同步前基线，其中仍记录当时 Web v1 4 个 / v2 10 个字节差异，不能单独证明修复后一致；同步后由 WP7 E15 复验权威/Web/Android 三处 `node verify.mjs` 均 exit 0 且镜像逐字节一致、无多余文件（`fast-release-wp7/results.json` E15，13 checks passed，run `post-merge-final2-20270101`），E16 Web `tests/contractV2.spec.ts` Vitest passed。
 - **新 contracts manifest**：`41887965fb04bc3ac1f94826ec4053ff77ec71b55c4fa4b0b65a3c8cd9a17339`。
 - **兼容结论**：所有变更为 additive；新增开关默认 legacy/off（`OUTBOX_SEQ_V2=0`、`STAGE_QUEUE_MODE=off`、`*_ENGINE_MODE=legacy`）；旧字段/错误信封/分页契约保持；Web/Android 合同 fixture 未改。

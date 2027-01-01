@@ -29,7 +29,7 @@
 
 ## insight 库（/app/data/insight.db，只读）
 
-- `PRAGMA user_version=2`（当前代码迁移版本更高，未迁移）
+- `PRAGMA user_version=2`（与冻结的 `news-insight-schema.json` 新库同为 2，版本号不能区分后续增量结构）；按表/列与冻结新库基线只读复核对比：生产 30 表/85 索引 vs 基线 39 表/113 索引，缺 9 张表（`concurrency_leases`、`embedding_backfill_state`、`idempotency_keys`、`ingest_article_seq_state`、`llm_budget_reservations`、`llm_circuit_breakers`、`llm_circuit_outcomes`、`query_embedding_cache`、`stage_worker_heartbeats`），5 张既有表缺列（`analysis_jobs`: `recovery_attempts`/`last_recovery_at`；`ingest_events`: `source_seq`；`llm_attempts`: `provider`/`operation`/`reservation_id`；`stage_cache`: `avoided_tokens_est`；`stage_cache_events`: `worker_id`/`avoided_attempts`/`avoided_tokens`/`namespace`）；据此判定为未迁移（只读对比输出见 `insight-schema-diff.txt`）
 - analyzed_articles：1029；article_embeddings：1029；analysis_runs 0；ingest_events 0
 - analysis_jobs：succeeded 3 / failed 1 / queued 1；queued 的 `1631e89d…` error 摘要为 `LLMCircuitOpen: LLM 供应商错误率熔断开启，已阻止新请求`，created_at 2026-12-31 07:10:38，finished_at NULL
 - llm_attempts：199（success 161；按阶段：classify 66 success/24 timeout、extract 11/3、relevance 64/1 client_error/7 timeout、tags 11/1、value 9/2）；费用合计 1.630702 CNY，pricing_version `2026-12-31.deepseek-v4.1-flash-1214.peak-cny`

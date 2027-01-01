@@ -108,9 +108,24 @@ class ConfigBackupHardeningTest(unittest.TestCase):
                             "item_xpath": "//article",
                         },
                     )
-            modes = [call.args[1] for call in chmod_mock.call_args_list]
-            self.assertIn(0o600, modes)
-            self.assertTrue(list(backups.glob("sources_local_*.json")))
+            backup_files = list(backups.glob("sources_local_*.json"))
+            self.assertEqual(len(backup_files), 1)
+            chmod_calls = [
+                (Path(call.args[0]), call.args[1])
+                for call in chmod_mock.call_args_list
+                if len(call.args) >= 2
+            ]
+            # Each generated backup must be the chmod target with 0600; only
+            # checking the mode would accept chmod(源配置, 0o600) by mistake.
+            for backup_path in backup_files:
+                self.assertIn((backup_path, 0o600), chmod_calls)
+            self.assertFalse(
+                any(
+                    target.resolve() == cfg.resolve() and mode == 0o600
+                    for target, mode in chmod_calls
+                ),
+                chmod_calls,
+            )
 
 
 if __name__ == "__main__":

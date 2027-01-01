@@ -165,18 +165,33 @@ def reconcile_summary(
         seq_min = int(seq_row["min_seq"]) if seq_row is not None and seq_row["min_seq"] is not None else None
         seq_max = int(seq_row["max_seq"]) if seq_row is not None and seq_row["max_seq"] is not None else None
         seq_count = int(seq_row["n"]) if seq_row is not None and seq_row["n"] is not None else 0
-        gap_rows = conn.execute(
+        # seq is a table-wide AUTOINCREMENT primary key shared by every
+        # namespace, not a per-namespace sequence. Detect gaps over the full
+        # table first; filtering by namespace before LAG would falsely report
+        # another namespace's existing seq as missing. For a namespace-scoped
+        # summary, keep only real (globally missing) gaps intersecting its own
+        # [min, max] span, so normal jumps over other namespaces are not gaps.
+        global_gap_rows = conn.execute(
             "SELECT prev_seq + 1 AS gap_from, seq - 1 AS gap_to, seq - prev_seq - 1 AS gap_size "
-            "FROM (SELECT o.seq AS seq, LAG(o.seq) OVER (ORDER BY o.seq) AS prev_seq "
-            "FROM article_outbox o WHERE 1 = 1" + where + ") "
-            "WHERE prev_seq IS NOT NULL AND seq > prev_seq + 1 ORDER BY seq",
-            params,
+            "FROM (SELECT seq, LAG(seq) OVER (ORDER BY seq) AS prev_seq FROM article_outbox) "
+            "WHERE prev_seq IS NOT NULL AND seq > prev_seq + 1 ORDER BY seq"
         ).fetchall()
-        gap_count = sum(int(row["gap_size"]) for row in gap_rows)
-        ranges = [
-            {"from": int(row["gap_from"]), "to": int(row["gap_to"]), "size": int(row["gap_size"])}
-            for row in gap_rows[: max(0, int(max_gap_ranges))]
-        ]
+        scoped_gaps: list[dict[str, int]] = []
+        for row in global_gap_rows:
+            gap_from = int(row["gap_from"])
+            gap_to = int(row["gap_to"])
+            if ns is not None:
+                if seq_min is None or seq_max is None:
+                    continue
+                gap_from = max(gap_from, seq_min)
+                gap_to = min(gap_to, seq_max)
+                if gap_from > gap_to:
+                    continue
+            scoped_gaps.append(
+                {"from": gap_from, "to": gap_to, "size": gap_to - gap_from + 1}
+            )
+        gap_count = sum(int(gap["size"]) for gap in scoped_gaps)
+        ranges = scoped_gaps[: max(0, int(max_gap_ranges))]
         active_dupes = conn.execute(
             "SELECT COUNT(*) AS groups_count, COALESCE(SUM(n - 1), 0) AS extra_rows FROM ("
             "SELECT COUNT(*) AS n FROM article_outbox o WHERE o.status IN ('pending', 'inflight')"
@@ -258,7 +273,7 @@ def reconcile_summary(
             "count": seq_count,
             "gap_count": gap_count,
             "gaps": ranges,
-            "gaps_truncated": len(gap_rows) > len(ranges),
+            "gaps_truncated": len(scoped_gaps) > len(ranges),
         },
         "duplicates": {
             "active_version_groups": int(active_dupes["groups_count"]) if active_dupes is not None else 0,

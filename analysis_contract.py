@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -138,7 +139,9 @@ def _env_number(name: str, default: float, minimum: float, maximum: float) -> fl
         value = float(raw)
     except ValueError as exc:
         raise ValueError(f"{name} 必须是数字") from exc
-    if value < minimum or value > maximum:
+    # NaN compares false against both bounds and would silently bypass the
+    # range check (then poison deadlines with NaN). Require a finite value.
+    if not math.isfinite(value) or value < minimum or value > maximum:
         raise ValueError(f"{name} 超出范围 {minimum}-{maximum}")
     return value
 
