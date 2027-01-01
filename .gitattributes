@@ -6,3 +6,4 @@
 docs/implementation-reports/wp9-contract/** -text
 docs/implementation-reports/wp9-contract-v2/** -text
 docs/implementation-reports/fast-release-contracts/** -text
+docker/constraints.txt -text
