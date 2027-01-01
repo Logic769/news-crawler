@@ -1,0 +1,56 @@
+{
+  "schema": "fast-release-backup-drill-1",
+  "at": "2027-01-01T06:00:48.204828+00:00",
+  "production_touched": false,
+  "synthetic_data": true,
+  "news": {
+    "before": {
+      "rows": 3,
+      "sha256": "c98f8328a611935a65d9dae60166354ad4e37369d731215c95fcd86e5549edf5",
+      "integrity": "ok"
+    },
+    "backup": {
+      "rows": 3,
+      "sha256": "c98f8328a611935a65d9dae60166354ad4e37369d731215c95fcd86e5549edf5",
+      "integrity": "ok"
+    },
+    "after_restore": {
+      "rows": 3,
+      "sha256": "c98f8328a611935a65d9dae60166354ad4e37369d731215c95fcd86e5549edf5",
+      "integrity": "ok"
+    },
+    "after_reinit": {
+      "rows": 3,
+      "sha256": "c98f8328a611935a65d9dae60166354ad4e37369d731215c95fcd86e5549edf5",
+      "integrity": "ok"
+    },
+    "user_version": 14,
+    "match": true
+  },
+  "insight": {
+    "before": {
+      "rows": 3,
+      "sha256": "5d426cdabc530698ce70460f914d0c7a94c83072843cb506dfc6d190a9f8e359",
+      "integrity": "ok"
+    },
+    "backup": {
+      "rows": 3,
+      "sha256": "5d426cdabc530698ce70460f914d0c7a94c83072843cb506dfc6d190a9f8e359",
+      "integrity": "ok"
+    },
+    "after_restore": {
+      "rows": 3,
+      "sha256": "5d426cdabc530698ce70460f914d0c7a94c83072843cb506dfc6d190a9f8e359",
+      "integrity": "ok"
+    },
+    "after_reinit": {
+      "rows": 3,
+      "sha256": "5d426cdabc530698ce70460f914d0c7a94c83072843cb506dfc6d190a9f8e359",
+      "integrity": "ok"
+    },
+    "tables": 40,
+    "indexes": 82,
+    "match": true
+  },
+  "ok": true
+}

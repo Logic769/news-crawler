@@ -803,7 +803,7 @@
     },
     {
       "name": "llm_attempts",
-      "sql": "CREATE TABLE llm_attempts (\n    id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    created_at      TEXT NOT NULL,\n    trace_id        TEXT NOT NULL DEFAULT '',\n    job_id          TEXT NOT NULL DEFAULT '',\n    article_ref     TEXT NOT NULL DEFAULT '',\n    stage           TEXT NOT NULL,\n    engine          TEXT NOT NULL DEFAULT 'llm',\n    model_version   TEXT NOT NULL DEFAULT '',\n    prompt_version  TEXT NOT NULL DEFAULT '',\n    attempt         INTEGER NOT NULL DEFAULT 1,\n    duration_ms     INTEGER NOT NULL DEFAULT 0,\n    status          TEXT NOT NULL,\n    http_status     INTEGER,\n    input_chars     INTEGER NOT NULL DEFAULT 0,\n    input_tokens    INTEGER NOT NULL DEFAULT 0,\n    output_tokens   INTEGER NOT NULL DEFAULT 0,\n    cache_hit       INTEGER NOT NULL DEFAULT 0,\n    cache_tokens    INTEGER NOT NULL DEFAULT 0,\n    estimated       INTEGER NOT NULL DEFAULT 0,\n    usage_missing   INTEGER NOT NULL DEFAULT 0,\n    cost            REAL,\n    currency        TEXT NOT NULL DEFAULT '',\n    cost_estimated  INTEGER NOT NULL DEFAULT 0,\n    pricing_version TEXT NOT NULL DEFAULT '',\n    reservation_id  TEXT NOT NULL DEFAULT '',\n    fallback_reason TEXT NOT NULL DEFAULT ''\n)",
+      "sql": "CREATE TABLE llm_attempts (\n    id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    created_at      TEXT NOT NULL,\n    trace_id        TEXT NOT NULL DEFAULT '',\n    job_id          TEXT NOT NULL DEFAULT '',\n    article_ref     TEXT NOT NULL DEFAULT '',\n    stage           TEXT NOT NULL,\n    engine          TEXT NOT NULL DEFAULT 'llm',\n    model_version   TEXT NOT NULL DEFAULT '',\n    provider        TEXT NOT NULL DEFAULT '',\n    operation       TEXT NOT NULL DEFAULT '',\n    prompt_version  TEXT NOT NULL DEFAULT '',\n    attempt         INTEGER NOT NULL DEFAULT 1,\n    duration_ms     INTEGER NOT NULL DEFAULT 0,\n    status          TEXT NOT NULL,\n    http_status     INTEGER,\n    input_chars     INTEGER NOT NULL DEFAULT 0,\n    input_tokens    INTEGER NOT NULL DEFAULT 0,\n    output_tokens   INTEGER NOT NULL DEFAULT 0,\n    cache_hit       INTEGER NOT NULL DEFAULT 0,\n    cache_tokens    INTEGER NOT NULL DEFAULT 0,\n    estimated       INTEGER NOT NULL DEFAULT 0,\n    usage_missing   INTEGER NOT NULL DEFAULT 0,\n    cost            REAL,\n    currency        TEXT NOT NULL DEFAULT '',\n    cost_estimated  INTEGER NOT NULL DEFAULT 0,\n    pricing_version TEXT NOT NULL DEFAULT '',\n    reservation_id  TEXT NOT NULL DEFAULT '',\n    fallback_reason TEXT NOT NULL DEFAULT ''\n)",
       "tbl_name": "llm_attempts",
       "type": "table"
     },
@@ -4589,13 +4589,29 @@
         {
           "cid": 8,
           "dflt_value": "''",
-          "name": "prompt_version",
+          "name": "provider",
           "notnull": 1,
           "pk": 0,
           "type": "TEXT"
         },
         {
           "cid": 9,
+          "dflt_value": "''",
+          "name": "operation",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 10,
+          "dflt_value": "''",
+          "name": "prompt_version",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 11,
           "dflt_value": "1",
           "name": "attempt",
           "notnull": 1,
@@ -4603,7 +4619,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 10,
+          "cid": 12,
           "dflt_value": "0",
           "name": "duration_ms",
           "notnull": 1,
@@ -4611,7 +4627,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 11,
+          "cid": 13,
           "dflt_value": null,
           "name": "status",
           "notnull": 1,
@@ -4619,7 +4635,7 @@
           "type": "TEXT"
         },
         {
-          "cid": 12,
+          "cid": 14,
           "dflt_value": null,
           "name": "http_status",
           "notnull": 0,
@@ -4627,7 +4643,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 13,
+          "cid": 15,
           "dflt_value": "0",
           "name": "input_chars",
           "notnull": 1,
@@ -4635,7 +4651,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 14,
+          "cid": 16,
           "dflt_value": "0",
           "name": "input_tokens",
           "notnull": 1,
@@ -4643,7 +4659,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 15,
+          "cid": 17,
           "dflt_value": "0",
           "name": "output_tokens",
           "notnull": 1,
@@ -4651,7 +4667,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 16,
+          "cid": 18,
           "dflt_value": "0",
           "name": "cache_hit",
           "notnull": 1,
@@ -4659,7 +4675,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 17,
+          "cid": 19,
           "dflt_value": "0",
           "name": "cache_tokens",
           "notnull": 1,
@@ -4667,7 +4683,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 18,
+          "cid": 20,
           "dflt_value": "0",
           "name": "estimated",
           "notnull": 1,
@@ -4675,7 +4691,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 19,
+          "cid": 21,
           "dflt_value": "0",
           "name": "usage_missing",
           "notnull": 1,
@@ -4683,7 +4699,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 20,
+          "cid": 22,
           "dflt_value": null,
           "name": "cost",
           "notnull": 0,
@@ -4691,7 +4707,7 @@
           "type": "REAL"
         },
         {
-          "cid": 21,
+          "cid": 23,
           "dflt_value": "''",
           "name": "currency",
           "notnull": 1,
@@ -4699,7 +4715,7 @@
           "type": "TEXT"
         },
         {
-          "cid": 22,
+          "cid": 24,
           "dflt_value": "0",
           "name": "cost_estimated",
           "notnull": 1,
@@ -4707,7 +4723,7 @@
           "type": "INTEGER"
         },
         {
-          "cid": 23,
+          "cid": 25,
           "dflt_value": "''",
           "name": "pricing_version",
           "notnull": 1,
@@ -4715,7 +4731,7 @@
           "type": "TEXT"
         },
         {
-          "cid": 24,
+          "cid": 26,
           "dflt_value": "''",
           "name": "reservation_id",
           "notnull": 1,
@@ -4723,7 +4739,7 @@
           "type": "TEXT"
         },
         {
-          "cid": 25,
+          "cid": 27,
           "dflt_value": "''",
           "name": "fallback_reason",
           "notnull": 1,
@@ -4736,7 +4752,7 @@
         {
           "columns": [
             {
-              "cid": 24,
+              "cid": 26,
               "name": "reservation_id",
               "seqno": 0
             }
@@ -4806,7 +4822,7 @@
         }
       ],
       "name": "llm_attempts",
-      "sql": "CREATE TABLE llm_attempts (\n    id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    created_at      TEXT NOT NULL,\n    trace_id        TEXT NOT NULL DEFAULT '',\n    job_id          TEXT NOT NULL DEFAULT '',\n    article_ref     TEXT NOT NULL DEFAULT '',\n    stage           TEXT NOT NULL,\n    engine          TEXT NOT NULL DEFAULT 'llm',\n    model_version   TEXT NOT NULL DEFAULT '',\n    prompt_version  TEXT NOT NULL DEFAULT '',\n    attempt         INTEGER NOT NULL DEFAULT 1,\n    duration_ms     INTEGER NOT NULL DEFAULT 0,\n    status          TEXT NOT NULL,\n    http_status     INTEGER,\n    input_chars     INTEGER NOT NULL DEFAULT 0,\n    input_tokens    INTEGER NOT NULL DEFAULT 0,\n    output_tokens   INTEGER NOT NULL DEFAULT 0,\n    cache_hit       INTEGER NOT NULL DEFAULT 0,\n    cache_tokens    INTEGER NOT NULL DEFAULT 0,\n    estimated       INTEGER NOT NULL DEFAULT 0,\n    usage_missing   INTEGER NOT NULL DEFAULT 0,\n    cost            REAL,\n    currency        TEXT NOT NULL DEFAULT '',\n    cost_estimated  INTEGER NOT NULL DEFAULT 0,\n    pricing_version TEXT NOT NULL DEFAULT '',\n    reservation_id  TEXT NOT NULL DEFAULT '',\n    fallback_reason TEXT NOT NULL DEFAULT ''\n)"
+      "sql": "CREATE TABLE llm_attempts (\n    id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    created_at      TEXT NOT NULL,\n    trace_id        TEXT NOT NULL DEFAULT '',\n    job_id          TEXT NOT NULL DEFAULT '',\n    article_ref     TEXT NOT NULL DEFAULT '',\n    stage           TEXT NOT NULL,\n    engine          TEXT NOT NULL DEFAULT 'llm',\n    model_version   TEXT NOT NULL DEFAULT '',\n    provider        TEXT NOT NULL DEFAULT '',\n    operation       TEXT NOT NULL DEFAULT '',\n    prompt_version  TEXT NOT NULL DEFAULT '',\n    attempt         INTEGER NOT NULL DEFAULT 1,\n    duration_ms     INTEGER NOT NULL DEFAULT 0,\n    status          TEXT NOT NULL,\n    http_status     INTEGER,\n    input_chars     INTEGER NOT NULL DEFAULT 0,\n    input_tokens    INTEGER NOT NULL DEFAULT 0,\n    output_tokens   INTEGER NOT NULL DEFAULT 0,\n    cache_hit       INTEGER NOT NULL DEFAULT 0,\n    cache_tokens    INTEGER NOT NULL DEFAULT 0,\n    estimated       INTEGER NOT NULL DEFAULT 0,\n    usage_missing   INTEGER NOT NULL DEFAULT 0,\n    cost            REAL,\n    currency        TEXT NOT NULL DEFAULT '',\n    cost_estimated  INTEGER NOT NULL DEFAULT 0,\n    pricing_version TEXT NOT NULL DEFAULT '',\n    reservation_id  TEXT NOT NULL DEFAULT '',\n    fallback_reason TEXT NOT NULL DEFAULT ''\n)"
     },
     {
       "columns": [

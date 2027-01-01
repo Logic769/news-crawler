@@ -337,3 +337,13 @@
 
 - `node verify.mjs`（权威、Android、Web）均 exit 0；Web 全量 Vitest 612 passed；insight supply chain 10 passed。
 - 以上修改均为 WP0 合同/基线修复，不含业务逻辑变更；后续业务改动从本 commit 之后的 `fast-release/2027-01-01` 分支继续。
+
+## 13. WP1–WP6 集成交付后的合同 additive 刷新（2027-01-01 14:05 +08）
+
+- **刷新方式**：对已提交的四仓 worktree 重新运行 WP0 的 OpenAPI/schema 生成脚本（隔离临时目录、无生产/无真实 LLM），更新 `docs/implementation-reports/fast-release-contracts/`；旧快照保留在 `.local/fast-release-2027-01-01/contracts/` 供差异对照。
+- **news**：`news-openapi.json` SHA-256 `bcc45d40…4314b` 与 `news-schema.json` `217e924c…8ce3` **未变**（WP1 的 outbox 变更不改变现有 /v1 HTTP 合同与 SQLite schema）。
+- **news-insight OpenAPI**：51 paths / 18 schemas（原 50/18）；**additive 新增** `POST /v1/jobs/{job_id}/cancel`，无路径删除/既有路径 schema 破坏；新 SHA-256 `722b5050544f81b1c3cf4108942e87239b1bb02dc86a5f3dbf4208fd8e8e32db`。
+- **news-insight schema**：39 表 / 113 索引保持；仅 `llm_attempts` **additive 增列** `provider`、`operation`（WP3 成本账本）；新 SHA-256 `2b5fb4a34e3eb9dc872770d82a923e780a067bb89ed9e8cfe4b9c3c1ca103326`。
+- **共享 fixtures**：权威 v2/v1 与 Android/Web（工作树）逐字节一致，`shared-fixtures-sha256.json` 哈希不变（`7457e595…a424`）。
+- **新 contracts manifest**：`41887965fb04bc3ac1f94826ec4053ff77ec71b55c4fa4b0b65a3c8cd9a17339`。
+- **兼容结论**：所有变更为 additive；新增开关默认 legacy/off（`OUTBOX_SEQ_V2=0`、`STAGE_QUEUE_MODE=off`、`*_ENGINE_MODE=legacy`）；旧字段/错误信封/分页契约保持；Web/Android 合同 fixture 未改。
