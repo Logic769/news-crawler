@@ -39,12 +39,14 @@ class Settings:
     require_auth: bool = False
     crawl_lock_file: str | None = None
     outbox_replay_api_enabled: bool = False
+    app_env: str = "development"
 
     @classmethod
     def from_env(cls) -> Settings:
         db_path = os.getenv("NEWS_DB") or os.getenv("DB_PATH") or "news.db"
         config_path = os.getenv("NEWS_CONFIG") or "sources.json"
         api_key = os.getenv("NEWS_API_KEY", "").strip() or None
+        app_env = os.getenv("APP_ENV", "").strip().lower() or "development"
         origins = tuple(
             item.strip()
             for item in os.getenv("NEWS_CORS_ORIGINS", "").split(",")
@@ -56,7 +58,7 @@ class Settings:
         except Exception as exc:
             # 显式配置的时区非法时启动即失败，避免运行期静默回退把墙钟写错。
             raise ValueError(f"NEWS_TIMEZONE 非法时区: {tz_raw!r}（{exc}）") from exc
-        return cls(
+        settings = cls(
             db_path=db_path,
             config_path=config_path,
             api_key=api_key,
@@ -70,4 +72,20 @@ class Settings:
             crawl_lock_file=os.getenv("CRAWL_LOCK_FILE", "").strip()
             or str(Path(db_path).parent / ".crawl.lock"),
             outbox_replay_api_enabled=_env_bool("NEWS_OUTBOX_REPLAY_API_ENABLED"),
+            app_env=app_env,
         )
+        validate_production_settings(settings)
+        return settings
+
+
+def validate_production_settings(settings: Settings) -> None:
+    """Fail fast in production when the API would start without authentication."""
+    app_env = (settings.app_env or "").strip().lower()
+    if app_env != "production":
+        return
+    api_key = settings.api_key or ""
+    if api_key.strip():
+        return
+    raise ValueError(
+        "APP_ENV=production 时必须设置非空的 NEWS_API_KEY，拒绝以无鉴权方式启动 API"
+    )
