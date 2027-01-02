@@ -1,0 +1,12 @@
+{
+  "http_status": 401,
+  "headers": {
+    "WWW-Authenticate": "Bearer"
+  },
+  "body": {
+    "code": 40101,
+    "msg": "未登录或登录已过期",
+    "data": null,
+    "details": null
+  }
+}

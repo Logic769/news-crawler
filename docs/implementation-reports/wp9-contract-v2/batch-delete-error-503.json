@@ -1,0 +1,21 @@
+{
+  "http_status": 503,
+  "headers": {
+    "Retry-After": "1"
+  },
+  "body": {
+    "code": 50301,
+    "msg": "数据库繁忙，请稍后重试",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "db_busy",
+      "status": 503,
+      "message": "数据库繁忙，请稍后重试",
+      "details": null,
+      "retryable": true,
+      "retry_after_seconds": 1,
+      "retry_after_at": "2026-12-31T08:00:01.000Z"
+    }
+  }
+}

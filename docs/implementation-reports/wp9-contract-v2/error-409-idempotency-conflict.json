@@ -1,0 +1,17 @@
+{
+  "http_status": 409,
+  "headers": {},
+  "body": {
+    "code": 40904,
+    "msg": "幂等键已用于不同的请求",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "idempotency_key_conflict",
+      "status": 409,
+      "message": "幂等键已用于不同的请求",
+      "details": null,
+      "retryable": false
+    }
+  }
+}

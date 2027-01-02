@@ -1,0 +1,21 @@
+{
+  "http_status": 503,
+  "headers": {
+    "Retry-After": "60"
+  },
+  "body": {
+    "code": 50301,
+    "msg": "服务处于只读模式，暂时无法写入",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "db_readonly",
+      "status": 503,
+      "message": "服务处于只读模式，暂时无法写入",
+      "details": null,
+      "retryable": false,
+      "retry_after_seconds": 60,
+      "retry_after_at": "2026-12-31T08:01:00.000Z"
+    }
+  }
+}

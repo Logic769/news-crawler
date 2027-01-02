@@ -1,0 +1,72 @@
+{
+  "schema": "fast-release-version-manifest-1",
+  "generated_at": "2027-01-01T06:29:13.479197+00:00",
+  "run_id": "fr-20270101-1200",
+  "repos": {
+    "news": {
+      "path": "E:\\news\\.agents\\worktrees\\fast-release-2027-01-01\\news",
+      "branch": "fast-release/2027-01-01",
+      "head": "6f84f90f930c053e0872ace808df2367422ef8ba",
+      "subject": "docs(release): finalize WP0-WP9 evidence, contract refresh and RC report",
+      "commit_date": "2027-01-01T14:29:01+08:00",
+      "status_porcelain": []
+    },
+    "news-insight": {
+      "path": "E:\\news\\.agents\\worktrees\\fast-release-2027-01-01\\news-insight",
+      "branch": "fast-release/2027-01-01",
+      "head": "981f22b54b1b67916f74bc2da2bba2929f63c405",
+      "subject": "feat(release): WP2-WP4 durable jobs, LLM cost governance and search hot path",
+      "commit_date": "2027-01-01T14:04:15+08:00",
+      "status_porcelain": []
+    },
+    "insight-web": {
+      "path": "E:\\news\\.agents\\worktrees\\fast-release-2027-01-01\\insight-web",
+      "branch": "fast-release/2027-01-01",
+      "head": "39b89fcc831272279500f4c6d18a33ff9ac3e3e5",
+      "subject": "feat(release): WP5 web state, retry and performance hardening",
+      "commit_date": "2027-01-01T13:51:37+08:00",
+      "status_porcelain": [
+        "?? e2e/.artifacts/",
+        "?? \"\\351\\215\\232\\356\\210\\232\\345\\247\\251\\347\\274\\203\\346\\210\\240\\347\\217\\257.bat\""
+      ]
+    },
+    "androidapp": {
+      "path": "E:\\news\\.agents\\worktrees\\fast-release-2027-01-01\\androidapp",
+      "branch": "fast-release/2027-01-01",
+      "head": "827ce6c17ecc9393a9e99da519f1953b6d21bfc8",
+      "subject": "feat(release): WP6 Android state, safe errors and accessibility hardening",
+      "commit_date": "2027-01-01T13:51:38+08:00",
+      "status_porcelain": []
+    }
+  },
+  "file_sha256": {
+    "news/docs/implementation-reports/fast-release-baseline-2027-01-01.md": "f1ebe78569a5a1baab9698e8a2e91465083d638243b40682a812f4bffc79f03e",
+    "news/docs/implementation-reports/fast-release-contract-freeze-2027-01-01.md": "e64d63277b6d6aa25931a8236d0fadda1444913e3a3e7b677e5833892d69231a",
+    "news/docs/implementation-reports/fast-release-contracts/news-openapi.json": "bcc45d4064ada8d1e1760cf90b0d3f7b2ee561dc5ca303f6cbc620e7cff4314b",
+    "news/docs/implementation-reports/fast-release-contracts/news-insight-openapi.json": "722b5050544f81b1c3cf4108942e87239b1bb02dc86a5f3dbf4208fd8e8e32db",
+    "news/docs/implementation-reports/fast-release-contracts/news-schema.json": "217e924ce4242588db6b1195b26fce28f216e6d1043db732498f6f0f6f688ce3",
+    "news/docs/implementation-reports/fast-release-contracts/news-insight-schema.json": "2b5fb4a34e3eb9dc872770d82a923e780a067bb89ed9e8cfe4b9c3c1ca103326",
+    "news/docs/implementation-reports/fast-release-contracts/shared-fixtures-sha256.json": "7457e595372a5e0b29646a47a51662a5281a7eefced4c3e153d60b1509c7a424",
+    "news/docs/implementation-reports/fast-release-contracts/manifest.sha256": "41887965fb04bc3ac1f94826ec4053ff77ec71b55c4fa4b0b65a3c8cd9a17339",
+    "news/docs/implementation-reports/wp10-news-sbom.cdx.json": "779eb9266d4c479fca83c413d49e00005cad87ddcdc2e5e47f0e5a153880e45f",
+    "news/scripts/check_supply_chain.py": "4a6fe3a2598e7e5aee52cde0c151d31bed2dd059918ee6e0d2130bef2386f201",
+    "news-insight/requirements.lock": "db2595899915655fe9f834a6db20986b6210610a39cdd48718f40c5ba2487b31",
+    "news-insight/MODEL_MANIFEST.json": "79d7a1f9ead9fc63dbd725b52eeae82f6153928eb7cf271297ae27d4d03fcf27",
+    "news-insight/docs/supply-chain/insight-sbom.cdx.json": "b34aa9cf49c527952a5ece99e1bacff613646579c249b31f4780868853df3863",
+    "insight-web/package-lock.json": "5ca4613278d456d1969d7ea361e6f5cdcc327dd90f2fa9fbde9b91ddf9b8b676",
+    "androidapp/gradle/libs.versions.toml": "5de7571299fb62df006f9b0ddfb7d657e8d05d71702a90f6bc90ac96de4a3ef3",
+    "androidapp/gradle/wrapper/gradle-wrapper.properties": "793625403e3ab72807164c373f949245508221dc566533ea924a4dc6b164ab51",
+    "news/docs/implementation-reports/wp10-web-sbom-after.cdx.json": "96dd258d988eac4479298d7a5fc71c4ae03150a822b778301aab71247cc7afe4",
+    "news/docs/implementation-reports/wp10-android-sbom.cdx.json": "97598f0bcbd3114169233827c8b35924b1e5690eddc32289206b2f47276652e3"
+  },
+  "platform_notes": {
+    "python_host": "3.14.11",
+    "expected_target": "linux/amd64 CPython 3.12 images, Windows host verification",
+    "feature_flags_note": "See fast-release-contract-freeze-2027-01-01.md sections 11-12; defaults must not enable v2/worker/rules routes."
+  },
+  "spec_acceptance": {
+    "pdf_original_available": false,
+    "human_double_blind_gold": "blocked_not_provided",
+    "real_llm_cost_reconciled": false
+  }
+}

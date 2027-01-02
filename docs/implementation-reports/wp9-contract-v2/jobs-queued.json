@@ -1,0 +1,52 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "id": "job-demo-0001",
+    "status": "queued",
+    "payload": {
+      "limit": 10,
+      "force": false,
+      "concurrency": 1
+    },
+    "result": null,
+    "error": null,
+    "created_at": "2026-12-31T07:55:00.000Z",
+    "started_at": null,
+    "finished_at": null,
+    "analysis_run_id": null,
+    "run_uid": null,
+    "heartbeat_at": null,
+    "retry_after_at": null,
+    "error_category": null,
+    "progress": null,
+    "attempts": {
+      "max_attempts": 3,
+      "max_retry_count": 2,
+      "total_retries": 0,
+      "provider_attempts": 0,
+      "budget_deferrals": 0,
+      "by_category": {}
+    },
+    "retry_after_seconds": null,
+    "partial": false,
+    "degraded": false,
+    "recovery_attempts": 0,
+    "last_recovery_at": null,
+    "recovery": {
+      "state": "queued",
+      "paused": false,
+      "reason_code": "",
+      "reason": "",
+      "retry_after": null,
+      "retry_after_seconds": null,
+      "next_action": "none",
+      "resume_available": false,
+      "auto_resume": false,
+      "auto_resume_enabled": false,
+      "auto_resume_attempts": 0,
+      "auto_resume_max_attempts": 3,
+      "auto_resume_exhausted": false
+    }
+  }
+}

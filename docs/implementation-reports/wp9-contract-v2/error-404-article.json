@@ -1,0 +1,17 @@
+{
+  "http_status": 404,
+  "headers": {},
+  "body": {
+    "code": 40401,
+    "msg": "文章不存在",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "article_not_found",
+      "status": 404,
+      "message": "文章不存在",
+      "details": null,
+      "retryable": false
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "http_status": 403,
+  "headers": {},
+  "body": {
+    "code": 40301,
+    "msg": "当前账号无权执行该操作",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "permission",
+      "status": 403,
+      "message": "当前账号无权执行该操作",
+      "details": null,
+      "retryable": false
+    }
+  }
+}

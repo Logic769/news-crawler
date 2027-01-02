@@ -24,6 +24,7 @@ import sys
 import time
 from pathlib import Path
 
+import analysis_contract
 from gne import GeneralNewsExtractor
 from news_crawler import (
     DEFAULT_DB_FILE,
@@ -32,6 +33,8 @@ from news_crawler import (
     init_db,
     load_config,
     resolve_config_path,
+    sync_article_analysis_state,
+    write_transaction,
 )
 from url_extract import close_thread_browser, extract_article
 
@@ -117,12 +120,17 @@ def _clean_tsv_field(value: str) -> str:
 
 
 def _clean_error(error: str) -> str:
-    """把异常文本压成单行，避免破坏 TSV 的列结构。"""
-    return _clean_tsv_field(error)
+    """异常文本先脱敏，再压成单行，避免密钥/URL 查询串与列结构问题。"""
+    return _clean_tsv_field(analysis_contract.sanitize_log_text(error, limit=500))
 
 
 def write_failed_list(path: Path, failures: list[Failure]) -> None:
-    """把失败明细写成 TSV，供 --skip-file 复用。"""
+    """把失败明细写成 TSV，供 --skip-file 复用。
+
+    第二列 URL 保留原始值：--skip-file 按 (source, url) 与数据库精确匹配，
+    脱敏后无法命中。若 URL 含查询串/一次性 token，该文件与数据库同目录，
+    应按数据库同级权限保护并按运维保留期清理；error 列统一脱敏后落盘。
+    """
     lines = ["# source\turl\terror"]
     lines.extend(
         f"{_clean_tsv_field(source)}\t{_clean_tsv_field(url)}\t{_clean_error(error)}"
@@ -222,21 +230,40 @@ def backfill(
                 )
                 raw_content = str((result or {}).get("content") or "").strip()
             except Exception as exc:  # 单条失败不能中止整批
+                safe_error = analysis_contract.sanitize_log_text(exc)
                 failed += 1
-                failures.append((source, url, str(exc)))
-                print(f"  [失败] {source} {url}：{exc}")
+                failures.append((source, url, safe_error))
+                print(
+                    f"  [失败] {source} {analysis_contract.sanitize_url_for_log(url)}："
+                    f"{safe_error}"
+                )
                 continue
             if not raw_content:
                 failed += 1
                 failures.append((source, url, "抽取结果没有正文"))
-                print(f"  [失败] {source} {url}")
+                print(f"  [失败] {source} {analysis_contract.sanitize_url_for_log(url)}")
                 continue
             try:
-                cursor = conn.execute(_UPDATE_SQL, (raw_content, source, url))
-                conn.commit()
+                # raw_content 是 analysis_hash/outbox 的优先输入：回填后必须在
+                # 同一写事务内刷新分析指纹并按需写事件，否则下游会一直看到
+                # 基于旧空 raw_content 的过期 hash 且收不到变更事件。
+                # write_transaction 负责 BEGIN IMMEDIATE / 提交，异常时整体
+                # 回滚（raw_content 与分析状态不会只落一半）。
+                with write_transaction(conn):
+                    cursor = conn.execute(_UPDATE_SQL, (raw_content, source, url))
+                    if cursor.rowcount:
+                        # 回填不是一次 crawl/API extract，run_id 不伪造，保持 NULL；
+                        # origin 使用契约保留的 backfill 值。
+                        sync_article_analysis_state(
+                            conn,
+                            source,
+                            url,
+                            run_id=None,
+                            origin="backfill",
+                        )
             except sqlite3.Error as exc:  # 单行写库失败不中止整批
-                # commit 阶段失败时 UPDATE 可能仍留在事务里，best-effort 回滚，
-                # 避免后续某次 commit 把本已计为失败的行一并提交。
+                # write_transaction 已在异常时回滚整个事务；这里仍兜底 rollback，
+                # 防止连接上残留失败事务影响后续行。
                 try:
                     conn.rollback()
                 except sqlite3.Error:
@@ -245,14 +272,23 @@ def backfill(
                 write_failed += 1
                 # 写库失败通常是数据库锁等临时问题，不能写进 --skip-file，
                 # 否则数据库恢复后这些文章会被永久排除在候选之外。
-                print(f"  [失败] {source} {url}：写库失败 {exc}")
+                print(
+                    f"  [失败] {source} {analysis_contract.sanitize_url_for_log(url)}："
+                    f"写库失败 {analysis_contract.sanitize_log_text(exc)}"
+                )
                 continue
             if cursor.rowcount:
                 updated += 1
-                print(f"  [回填 {len(raw_content)} 字] {source} {url}")
+                print(
+                    f"  [回填 {len(raw_content)} 字] {source} "
+                    f"{analysis_contract.sanitize_url_for_log(url)}"
+                )
             else:
                 skipped += 1
-                print(f"  [跳过] {source} {url}（已被其他进程回填或条件不再满足）")
+                print(
+                    f"  [跳过] {source} {analysis_contract.sanitize_url_for_log(url)}"
+                    "（已被其他进程回填或条件不再满足）"
+                )
     finally:
         close_thread_browser()
     return updated, failed, skipped, failures, write_failed

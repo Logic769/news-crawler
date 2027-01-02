@@ -27,12 +27,13 @@
 | `url_extract.py` | 单条文章网址抽取工具 |
 | `api.py` | FastAPI 应用入口（`uvicorn api:app`） |
 | `news_api/` | 新闻查询 API、异步任务与 SQLite 读模型 |
+| `analysis_contract.py` / `outbox.py` / `file_lock.py` | WP3 分析输入哈希契约、article_outbox drain（lease/重试/死信）与共享文件锁 |
 | `api_smoke.py` | API 离线冒烟测试（CI 使用） |
 | `sources.json` | 仓库自带的空站点配置模板 |
 | `sources.local.json` | 本地私人站点配置（被 Git 忽略，不会提交） |
 | `Dockerfile` | 容器镜像定义（含 Playwright Chromium） |
 | `docker-compose.yml` | Docker Compose 编排（挂载配置与数据目录） |
-| `docker/entrypoint.sh` | 容器统一入口（run/init/test/api/smoke/live-news/shell） |
+| `docker/entrypoint.sh` | 容器统一入口（run/init/test/api/scheduler/drain-outbox/reconcile-outbox/smoke/live-news/shell） |
 | `docker-deploy.sh` / `docker-deploy.bat` | Docker 一键部署脚本（Linux·macOS / Windows） |
 | `smoke_test.py` | 部署后的离线自检脚本 |
 | `verify_live_news.py` | 实时新闻抓取验证（默认抽取 10 静态 / 10 JS 渲染 / 10 视频） |
@@ -178,8 +179,32 @@ docker compose run --rm scheduler scheduler --once  # 立即执行一次，便�
 | `INSIGHT_URL` | `http://host.docker.internal:8020` | 采集成功后触发的分析服务；设为空则只采集不分析 |
 | `INSIGHT_API_KEY` | 空 | 调用 insight `/v1/jobs` 时携带的 `X-API-Key` |
 | `ANALYZE_LIMIT` | `1000` | 单次分析作业上限 |
+| `CRAWL_LOCK_FILE` | `/app/data/.crawl.lock`（compose） | scheduler 与 API crawl 共享的抓取文件锁路径（API 未显式配置时按 DB 同目录 `.crawl.lock` 推导） |
+| `SCHEDULER_LOCK_RETRY_SECONDS` | `60` | 锁冲突记录 skipped run 后的延迟重试秒数 |
+| `SCHEDULER_BACKOFF_BASE_SECONDS` / `SCHEDULER_BACKOFF_MAX_SECONDS` | `30` / `3600` | 子进程失败/来源退避的指数基数与上限（带 jitter，cap 截断 Retry-After） |
+| `OUTBOX_DRAIN_ENABLED` | 空（关闭） | 设为 `1`/`true` 时 scheduler 抓取后及等待期间投递 outbox |
+| `OUTBOX_DRAIN_INTERVAL_SECONDS` / `OUTBOX_DRAIN_MAX_BATCHES` | `60` / `1` | outbox 后台 drain 间隔与每次最大批次数 |
+| `OUTBOX_DRAIN_BATCH_SIZE` / `OUTBOX_LEASE_SECONDS` / `OUTBOX_MAX_ATTEMPTS` | `20` / `60` / `8` | drain claim 批量、lease 时长、最大尝试次数（达到后 dead） |
+| `OUTBOX_BACKOFF_BASE_SECONDS` / `OUTBOX_BACKOFF_MAX_SECONDS` / `OUTBOX_TIMEOUT_SECONDS` / `OUTBOX_JITTER_RATIO` | `30` / `3600` / `10` / `0.2` | drain 退避、HTTP 超时与 jitter（启动/运行前校验） |
+| `OUTBOX_INGEST_PATH` | `/v1/ingest/articles` | insight 幂等 ingest 端点路径 |
+| `OUTBOX_MAX_BATCH_BYTES` / `OUTBOX_MAX_EVENT_BYTES` | `6291456` / `6291456` | WP2：按真实 UTF-8 请求体字节分批的单批/单事件硬上限（1024–8388608；单事件超限不发送直接 dead `event_too_large`） |
+| `OUTBOX_SEQ_V2` | `0` | 出站事件 schema 灰度开关：默认 `0`=legacy v1；显式 `1`/`true` 才启用能力协商（对端支持 v2 才发送 v2，含 `outbox_seq`/`event_schema_version=2`/稳定 `trace_id`）；非法值报错 |
+| `OUTBOX_EVENT_SCHEMA` / `OUTBOX_CAPABILITIES_PATH` / `OUTBOX_SCHEMA_NEGOTIATION_TTL_SECONDS` | 空（跟随 `OUTBOX_SEQ_V2`）/ `/v1/ingest/capabilities` / `300` | 兼容覆盖：未设置/空时由 `OUTBOX_SEQ_V2` 决定（`0`→`v1`，`1`→`auto`）；显式 `auto`/`v1`/`v2` 覆盖开关。`auto` 先探测 `payload_versions` 含 2 才发 v2（带 `outbox_seq`/`event_schema_version=2`/稳定非空 `trace_id`），旧接收端 404/405 或 200 无 `ingest` 字段回退 v1；401/403、任意 5xx（含 501）、网络/超时与结构非法（含 `ingest={}`/`payload_versions` 缺失、空、类型错误）一律中止本轮不 claim 不 dead；`v1`/`v2` 强制模式；探测结果进程内缓存秒数 |
+| `OUTBOX_TOTAL_TIMEOUT_SECONDS` | `30` | 单轮 drain 总墙钟预算（含 capabilities 探测、单次 POST 请求+响应与 413 二分）；超预算未发送事件释放回 pending 且不消耗 attempt，已发超时走退避；范围 0.1–3600 |
+| `DB_BUSY_RETRY_ATTEMPTS` / `DB_BUSY_RETRY_BASE_SECONDS` / `DB_BUSY_RETRY_MAX_SECONDS` / `DB_BUSY_RETRY_TOTAL_SECONDS` | `2` / `0.05` / `0.5` / `35` | SQLite `BEGIN IMMEDIATE` 有界重试：额外重试次数、指数退避基数/上限、总耗时预算；保持原 `busy_timeout`（默认 30s）单次等待语义，耗尽抛 `DbBusyRetryExhausted` |
+| `OUTBOX_DRAIN_READINESS_GATE` / `OUTBOX_READINESS_PATH` / `OUTBOX_READINESS_TIMEOUT_SECONDS` / `OUTBOX_READINESS_REQUIRE_SCHEMA_V2` | `1` / `/v1/ingest/readiness` / `5` / 空（跟随模式） | WP2：scheduler drain 前调用 insight readiness，fail-closed；不可达/超时/404/401/未 ready 均不 drain。`OUTBOX_READINESS_REQUIRE_SCHEMA_V2` 默认跟随出站 schema 模式：仅显式 v2 模式（`OUTBOX_SEQ_V2=1` 或 `OUTBOX_EVENT_SCHEMA=auto/v2`）时要求对端 v2，默认 legacy v1 不要求；可显式 `0`/`1` 覆盖 |
+| `OUTBOX_READINESS_MAX_PENDING_AGE_SECONDS` / `OUTBOX_READINESS_MAX_PENDING_COUNT` / `OUTBOX_READINESS_DEAD_WINDOW_SECONDS` / `OUTBOX_READINESS_MAX_RECENT_DEAD` | `1800` / `1000` / `3600` / `0` | WP2：本地 outbox 阈值门禁（0 表示不对应检查项设限） |
+| `OUTBOX_LOCK_FILE` | `/app/data/.outbox.drain.lock`（compose） | 单实例 drain 文件锁 |
+| `NEWS_NAMESPACE` | `news` | WP3 分析事件/outbox 命名空间（字母数字 `_.-`，1–64） |
+| `NEWS_OUTBOX_REPLAY_API_ENABLED` | `0` | WP2：`POST /v1/outbox/replay` 实际 requeue 门控（默认关闭，仅 `dry_run` 与读取可用） |
 
-调度器使用 `data/.crawl.lock` 文件锁防止上一轮未结束时重复启动；单轮抓取失败只记日志，下一轮照常执行。整轮只产生错误、没有任何有效产出时 `news_crawler.py run` 返回非零退出码，调度器不会提交分析作业。若只想手动抓取，保持 `scheduler` 服务不启动即可。
+调度器使用 `data/.crawl.lock` 文件锁防止上一轮未结束时重复启动；锁冲突会记录一条 `crawl_runs(status=skipped, error_category=locked)` 并按 `SCHEDULER_LOCK_RETRY_SECONDS` 延迟重试，不会静默丢失本轮。停机跨过多个计划时刻时只合并补跑一次（`trigger=catch_up`），被错过的 UTC slot 列表记录在 `crawl_runs.missed_slots_json`；子进程失败使用指数退避 + jitter 写 `scheduler_state.next_retry_at`，成功后推进 `last_scheduled_for` 并清零失败计数。`--once` 手动运行不推进调度基线。单轮抓取失败只记日志（并在账本记录失败类别）；整轮只产生错误、没有任何有效产出时 `news_crawler.py run` 返回非零退出码，调度器不会提交分析作业。
+
+来源级 WP3 可靠性：站点可选 `min_interval_seconds`（默认 `0` 维持原行为）通过数据库 `crawl_source_state.next_earliest_at` 跨进程限速；来源错误分类（`rate_limit`/`auth`/`timeout`/`network`/`db_busy`/`config`/`parse_empty`/`internal`）写入 `crawl_run_sources.error_category`，失败按指数退避 + jitter + `Retry-After` 记下次可用时间，未到期来源标 `skipped_backoff`（不计整轮失败，退出码保持旧语义）；不提高默认并发/频率。
+
+Outbox 投递可用独立命令：`docker compose run --rm crawler drain-outbox --dry-run` 只读查看待投递事件；去掉 `--dry-run` 后按 `OUTBOX_*` 配置与 `INSIGHT_URL`/`INSIGHT_API_KEY` POST 到 insight 的 `/v1/ingest/articles`（仅本地 mock/隔离联调；生产启用前需 insight 侧 ingest 端点与 readiness 就绪）。WP2 新增：`--max-batch-bytes`/`--max-event-bytes`/`--event-schema auto|v1|v2`/`--capabilities-path`/`--schema-negotiation-ttl`；`--list-dead [--event-id ID ...] [--limit N]` 只读列出 dead；`--replay-dead --dry-run --event-id ID ...` 只读输出 replay 计划；`--replay-dead --event-id ID [--requeue-only]` 或显式 `--all-dead` 将 snapshot 仍一致的 dead 行 CAS requeue（同 event_id/seq，`replay_count+1`）。注意：不带 `--requeue-only` 时随后执行的是**普通 drain**（会发送所有到期 pending，不只重放目标事件；输出 `drain_scope=all_due_pending`），仅重放目标请用 `--requeue-only`。scheduler 启用 `OUTBOX_DRAIN_ENABLED=1` 时默认先做 readiness 门禁（`OUTBOX_DRAIN_READINESS_GATE=1`）：ready 时锁存 `scheduler_state.outbox_route_active=1` 并 drain、本周期禁止旧触发；未切换前门禁失败保持旧触发路线；已切换后门禁失败既不 drain 也不回落旧触发（避免双路/重复分析）；`OUTBOX_DRAIN_READINESS_GATE=0` 为回滚逃生口。若只想手动抓取，保持 `scheduler` 服务不启动即可。只读对账：`docker compose run --rm crawler reconcile-outbox --json` 汇总 outbox 状态/最老 pending/seq 缺口/重复/孤立 article_id 等脱敏 gap 类型；`--fix-plan --event-id ID --limit N`（或 `--article-id`）仅生成 dry-run 计划，必须显式 ID+limit，不输出 URL/标题/正文/密钥，不自动全库重抓。
+
+Outbox 响应契约（WP3 M4）：HTTP 200 批响应逐条处理 `accepted`/`duplicate`/`superseded` → delivered；逐条 `rejected`（含 `hash_mismatch`/`input_parts_mismatch` 等）→ dead 并记 `rejected_<reason>`，不无限重试，同批健康事件正常 confirmed；HTTP 409 视为不可重试并解析 `data.results` 逐条映射（健康项 delivered、拒绝/缺失项 dead），无法解析则整批 dead `http_409`，不会整批无限重试；HTTP 500/429/超时/网络仍按指数退避 + jitter + `Retry-After` 重试。WP2 契约：发送端按真实 UTF-8 请求体字节贪心分批（2×5 MiB 拆为两个单事件请求）；HTTP 413 对半二分重试，只有单条仍 413 才 dead `event_too_large/permanent`，不连带同批小事件且二分不递增 attempts（每子请求前续租 lease）；4xx 分类：400 permanent dead `http_400`；401/403/404/405/415/423 及未知 4xx 为 fixable dead（保留 `http_<code>`，不再重试到 max_attempts）；408/425/429 与 5xx/超时为 retryable（超 max_attempts 后 dead `retryable_exhausted`）；200/409/422 的逐条 `conflict` 记 dead `seq_content_conflict`/`event_id_payload_conflict`，`rejected` 按 reason 分 fixable（版本类）与 permanent（字段/哈希类）；dead 写 `dead_at`/`last_error_kind`/`last_http_status`/`payload_bytes`。同 seq 内容不可变：从未发送的首次尝试可原地刷新快照并轮换 `event_id`；已尝试过（attempts>1 或 replay_count>0）的文章快照变化会把旧行标 `superseded`（`superseded_by_snapshot_change`）并为新快照插入新 seq 行。API 新增 `GET /v1/outbox/summary`、`GET /v1/outbox/dead` 与 `POST /v1/outbox/replay`（`dry_run` 始终可用，实际 requeue 需 `NEWS_OUTBOX_REPLAY_API_ENABLED=1`）。
 
 ---
 
@@ -216,6 +241,8 @@ curl http://localhost:8000/v1/health
 | `NEWS_EXTRACT_ALLOW_BROWSER` | 空（关闭） | 允许 `extract` 在直接抓取失败时回退无头浏览器；仅在可信环境开启 |
 | `NEWS_MAX_PENDING_JOBS` | `50` | 排队 + 运行中的作业上限，超出返回 `429`；相同类型与参数的未完成作业会复用 |
 | `NEWS_REQUIRE_AUTH` | 空（关闭） | 设为 `1` 时要求必须配置 `NEWS_API_KEY`，否则业务接口一律返回 `401` |
+| `NEWS_NAMESPACE` | `news` | WP3 outbox/ingest/changes 命名空间；scheduler/crawler/api 需保持一致（compose 已统一透传） |
+| `CRAWL_LOCK_FILE` | `/app/data/.crawl.lock`（compose；缺省按 DB 同目录 `.crawl.lock`） | 与 scheduler 共享的抓取锁；持锁时 API crawl 返回 `status=skipped, reason=crawl_locked` 并记录 `crawl_runs(skipped/locked)` |
 | `NEWS_INSECURE_SSL` | 空（关闭） | 设为 `1`/`true`/`yes`/`on` 时，证书校验失败会打印 WARNING 并降级为不校验重试；默认直接抛错，避免中间人攻击 |
 | `NEWS_BACKUP_DIR` | `/app/backups`（compose） | 站点配置写入前的 JSON 备份目录；每次 `/v1/admin/sites` 变更都会在此保留一份 `sources_local_<时间戳>.json` |
 
@@ -238,8 +265,13 @@ curl -H "X-API-Key: change-me" http://localhost:8000/v1/articles
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/v1/health` | 健康检查，不需要 API Key |
-| GET | `/v1/articles` | 分页查询文章列表 |
+| GET | `/v1/articles` | 分页查询文章列表（WP3 兼容增补可空 `analysis_hash`/`analysis_hash_version`/`body_content_hash`/`last_run_id`/`ingested_event_seq`，旧字段不变） |
 | GET | `/v1/articles/{id}` | 文章详情（始终包含正文） |
+| GET | `/v1/articles/changes` | WP3 可重放增量游标：`cursor`（outbox `seq`）或 `updated_since`（articles `(updated_at, article_id)` 稳定 keyset）；支持 `limit<=500`、`overlap_seconds`/`overlap_events`、`status`（默认 `ok`）、`include_content`（默认 `false`）、`after_updated_at`/`after_article_id`、`namespace`；默认只返回指针/hash/摘要，不返回正文 |
+| GET | `/v1/runs`、`/v1/runs/{run_id}` | 只读运行账本（`crawl_runs`；详情附 `crawl_run_sources`，不含正文/密钥） |
+| GET | `/v1/outbox/summary` | WP2 outbox 状态计数、最老 pending/inflight 时长、dead 分类计数、最近 24h dead 与最近 readiness 门禁结果（只含脱敏字段） |
+| GET | `/v1/outbox/dead` | WP2 dead 事件可观察字段列表（`limit` 1–1000，可按 `event_id` 过滤；不含正文/标题/URL） |
+| POST | `/v1/outbox/replay` | WP2 dead 重放计划/执行：`{"event_ids":[...],"dry_run":true}`；`dry_run=false` 需 `NEWS_OUTBOX_REPLAY_API_ENABLED=1`，仅 requeue（同 event_id/seq、snapshot 校验、`replay_count+1`） |
 | GET | `/v1/articles/{id}/archives` | 该文章的原文快照列表（`raw_html` 原始页面 / `api_response` 接口响应 / `body_html` 清洗正文） |
 | GET | `/v1/archives/{archive_id}` | 下载某份原文快照（直接返回解压后的内容，带 `X-Archive-SHA256`） |
 | GET | `/v1/sources` | 按站点聚合的统计 |
@@ -248,6 +280,8 @@ curl -H "X-API-Key: change-me" http://localhost:8000/v1/articles
 | POST | `/v1/jobs` | 创建异步任务（`crawl` 或 `extract`） |
 | GET | `/v1/jobs` | 任务列表 |
 | GET | `/v1/jobs/{id}` | 任务状态与结果 |
+
+`/v1/articles/changes` 的 `seq` 模式返回 outbox 事件（`meta.cursor_kind="seq"`、`next_cursor` 为最后 `seq`，`overlap_events` 回退游标；`overlap_seconds`/`created_since` 按 `created_at` 过滤窗口；`include_content=true` 时附加当前文章快照 `content`/`raw_content`/`body_html`）；`updated_since` 模式返回文章摘要（`meta.cursor_kind="updated_at"`、`meta.last_key`/`next_updated_at`/`next_article_id`，下界按 `overlap_seconds` 回退吸收同秒/并发更新，带 `ingested_event_seq`）；非 `ok` 行不计算/返回 `content_hash`。`cursor` 与 `updated_since` 互斥，`created_since` 仅用于 cursor 模式，非法时间/组合返回 400。历史 `ok` 行 `analysis_hash` 为空时 `changes` 按当前契约兜底计算 `content_hash`，`body_content_hash` 保留旧去重指纹语义。
 
 `/v1/health` 在数据库异常时返回 `503` 和 `{"error":{"code":"database_unavailable","status":503,"message":"数据库不可用"}}`，可直接作为容器健康检查探针。其余错误统一为 `{"error":{"code":"http_error","status":<HTTP 状态码>,"message":"..."}}`；参数校验失败时 `code` 为 `validation_error`、`status` 为 `422`，并额外带 `details`。
 
@@ -295,7 +329,7 @@ curl "http://localhost:8000/v1/articles?status=all&page_size=50"
 | `project_status` | 项目申报专用：列表页的申报状态文本（如“申报中”“已截止”）；新闻站点为空 |
 | `timezone` | 该文章写入时使用的站点时区（落库保存，站点配置变化不影响历史数据；`unknown_date` 等没有发布时间的结果不会写入该列，API extract 路径同样如此） |
 | `content` / `content_length` | 正文与字数（已归一化为单行；列表默认不返回，详情始终返回） |
-| `raw_content` | GNE 原始正文，保留段落换行；只在 `GET /v1/articles/{id}` 详情返回，列表（含 `include_content=true`）为 `null`；v4 之前入库的历史行为空，需 `--force` 重抓，或用 `backfill_raw_content.py` 回填（先 `--dry-run` 看候选数，再 `--limit 50` 小批试跑；容器内必须显式传 `--db /app/data/news.db`，命令见 AGENTS.md §8） |
+| `raw_content` | GNE 原始正文，保留段落换行；只在 `GET /v1/articles/{id}` 详情返回，列表（含 `include_content=true`）为 `null`；v4 之前入库的历史行为空，需 `--force` 重抓，或用 `backfill_raw_content.py` 回填（只重抓并写 `raw_content`，同一写事务内刷新 `analysis_hash`/outbox 事件，不改 `content`/`status`/`updated_at`；先 `--dry-run` 看候选数，再 `--limit 50` 小批试跑；容器内必须显式传 `--db /app/data/news.db`，命令见 AGENTS.md §8） |
 | `body_html` | 清洗后的正文 HTML（v9 新增，供下游详情页渲染）：白名单标签/属性，去掉脚本、事件属性与可执行 URL；与 `raw_content` 一样只在详情接口返回，列表默认不返回；历史行可用 `backfill_body_html.py` 回填（只写 `body_html`，不改 `content`/`raw_content`/`status`/`updated_at`，可重复运行；修复抽取器后重刷已有行用 `--overwrite`；接口型源拿不到原始 HTML 时用 `--from-raw` 从 `raw_content` 派生安全 HTML） |
 | `images` | 图片 URL 数组 |
 | `status` / `error` | 抓取状态与错误信息 |
@@ -445,6 +479,9 @@ cp sources.json sources.local.json
 | `datastore` | 可选 | datastore 列表源配置对象，见下方“datastore 列表源（可选）”。适用于大汉版通等把列表条目以 CDATA 嵌在 script、后续页走 dataproxy POST 的 CMS；与 `api` 互斥，同时配置时按 datastore 采集并记 WARNING |
 | `render` | 可选 | 设为 `true` 表示列表页需要用 Chrome 渲染后再解析 |
 | `delay` | 可选 | 每个请求之间的等待秒数，默认 0.3（接口型源同样是"两次请求之间"，最后一页抓完不再等待） |
+| `min_interval_seconds` | 可选 | WP3 来源级最小请求间隔（默认 0 保持旧行为），通过 `crawl_source_state.next_earliest_at` 跨进程生效 |
+| `lease_seconds` | 可选 | 来源尝试占位租约秒数（默认 300，可由 `CRAWL_SOURCE_LEASE_SECONDS` 配置） |
+| `backoff_base_seconds` / `backoff_max_seconds` | 可选 | 来源失败退避基数/上限（默认 30/3600，也可由 `CRAWL_SOURCE_BACKOFF_*` 配置） |
 
 > 顶层还可以配置 `workers`（同时处理几个站点，默认 16）和 `days`（默认抓取天数）。
 >

@@ -23,6 +23,7 @@ import sys
 import time
 from pathlib import Path
 
+import analysis_contract
 from backfill_raw_content import load_source_body_modes, load_source_xpaths
 from gne import GeneralNewsExtractor
 from html_sanitize import sanitize_body_html
@@ -197,11 +198,17 @@ def backfill(
                 body_html = str((result or {}).get("body_html") or "").strip()
             except Exception as exc:  # 单条失败不能中止整批
                 failed += 1
-                print(f"  [失败] {source} {url}：{exc}")
+                print(
+                    f"  [失败] {source} {analysis_contract.sanitize_url_for_log(url)}："
+                    f"{analysis_contract.sanitize_log_text(exc)}"
+                )
                 continue
             if not body_html:
                 failed += 1
-                print(f"  [失败] {source} {url}：抽取结果没有正文 HTML")
+                print(
+                    f"  [失败] {source} {analysis_contract.sanitize_url_for_log(url)}："
+                    "抽取结果没有正文 HTML"
+                )
                 continue
             try:
                 sql = _OVERWRITE_SQL if overwrite else _UPDATE_SQL
@@ -214,14 +221,23 @@ def backfill(
                     pass
                 failed += 1
                 write_failed += 1
-                print(f"  [失败] {source} {url}：写库失败 {exc}")
+                print(
+                    f"  [失败] {source} {analysis_contract.sanitize_url_for_log(url)}："
+                    f"写库失败 {analysis_contract.sanitize_log_text(exc)}"
+                )
                 continue
             if cursor.rowcount:
                 updated += 1
-                print(f"  [回填 {len(body_html)} 字符] {source} {url}")
+                print(
+                    f"  [回填 {len(body_html)} 字符] {source} "
+                    f"{analysis_contract.sanitize_url_for_log(url)}"
+                )
             else:
                 skipped += 1
-                print(f"  [跳过] {source} {url}（已被其他进程回填或条件不再满足）")
+                print(
+                    f"  [跳过] {source} {analysis_contract.sanitize_url_for_log(url)}"
+                    "（已被其他进程回填或条件不再满足）"
+                )
     finally:
         close_thread_browser()
     return updated, failed, skipped, write_failed

@@ -1,0 +1,16 @@
+{
+  "http_status": 409,
+  "headers": {},
+  "body": {
+    "code": 40903,
+    "msg": "作业当前状态不可恢复",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "job_not_resumable",
+      "status": 409,
+      "message": "作业当前状态不可恢复",
+      "retryable": false
+    }
+  }
+}

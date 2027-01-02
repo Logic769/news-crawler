@@ -1,0 +1,21 @@
+{
+  "http_status": 503,
+  "headers": {
+    "Retry-After": "60"
+  },
+  "body": {
+    "code": 50301,
+    "msg": "LLM 服务暂停，请稍后再试",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "llm_paused",
+      "status": 503,
+      "message": "LLM 服务暂停，请稍后再试",
+      "details": null,
+      "retryable": true,
+      "retry_after_seconds": 60,
+      "retry_after_at": "2026-12-31T08:01:00.000Z"
+    }
+  }
+}

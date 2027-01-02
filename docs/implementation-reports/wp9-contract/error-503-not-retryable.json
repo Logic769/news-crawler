@@ -1,0 +1,15 @@
+{
+  "http_status": 503,
+  "headers": {},
+  "body": {
+    "code": 50301,
+    "msg": "服务暂停，请稍后再试",
+    "data": null,
+    "error": {
+      "code": "llm_paused",
+      "status": 503,
+      "message": "服务暂停，请稍后再试",
+      "retryable": false
+    }
+  }
+}

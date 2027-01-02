@@ -1,0 +1,17 @@
+{
+  "http_status": 500,
+  "headers": {},
+  "body": {
+    "code": 50001,
+    "msg": "服务器内部错误",
+    "data": null,
+    "details": null,
+    "error": {
+      "code": "internal_error",
+      "status": 500,
+      "message": "服务器内部错误",
+      "details": null,
+      "retryable": true
+    }
+  }
+}

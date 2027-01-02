@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 
@@ -36,6 +37,8 @@ class Settings:
     max_pending_jobs: int = 50
     extract_allow_browser: bool = False
     require_auth: bool = False
+    crawl_lock_file: str | None = None
+    outbox_replay_api_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -64,4 +67,7 @@ class Settings:
             max_pending_jobs=max(1, _env_int("NEWS_MAX_PENDING_JOBS", 50)),
             extract_allow_browser=_env_bool("NEWS_EXTRACT_ALLOW_BROWSER"),
             require_auth=_env_bool("NEWS_REQUIRE_AUTH"),
+            crawl_lock_file=os.getenv("CRAWL_LOCK_FILE", "").strip()
+            or str(Path(db_path).parent / ".crawl.lock"),
+            outbox_replay_api_enabled=_env_bool("NEWS_OUTBOX_REPLAY_API_ENABLED"),
         )

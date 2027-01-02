@@ -794,7 +794,17 @@ class ApiTransportTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 url_extract.fetch_json("https://example.com/api")
         handlers = [type(item).__name__ for item in opener.call_args.args]
-        self.assertEqual(handlers, ["_ValidatingRedirectHandler", "HTTPSHandler"])
+        # 无 validator 路径仍需绝对截止时间 watchdog 覆盖响应头/正文：
+        # 用带 deadline 的连接处理器替代默认 HTTP(S)Handler，但保持不钉扎、
+        # 不禁环境代理、重定向校验与跨源凭据剥离不变。
+        self.assertEqual(
+            handlers,
+            [
+                "_ValidatingRedirectHandler",
+                "_DeadlineHTTPSHandler",
+                "_DeadlineHTTPHandler",
+            ],
+        )
 
 
 class ApiProcessEntryTest(unittest.TestCase):

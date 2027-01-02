@@ -1,0 +1,34 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "article_id": "demo-art-0001",
+    "source": "demo_source_a",
+    "url": "https://example.com/articles/demo-art-0001.html",
+    "title": "关于开展 2026 年度项目申报的通知（示例）",
+    "published_at": "2026-11-13 09:00:00",
+    "published_at_utc": "2026-11-13 01:00:00",
+    "content_length": 1200,
+    "category": "project_application",
+    "category_confidence": 0.91,
+    "industry": "new_materials",
+    "industry_confidence": 0.8,
+    "analyzed_at": "2026-11-13 10:00:00",
+    "tags": [
+      {
+        "tag": "apply_deadline",
+        "confidence": 0.8,
+        "engine": "llm"
+      }
+    ],
+    "content": "这是合成示例正文，仅用于契约测试，不来自任何真实公告或用户数据。",
+    "raw_content": "这是合成示例正文，仅用于契约测试，不来自任何真实公告或用户数据。",
+    "body_html": "<p>这是合成示例正文，仅用于契约测试，不来自任何真实公告或用户数据。</p>",
+    "images": [],
+    "is_favorite": true,
+    "value_score": 0.88,
+    "value_band": "high",
+    "value_dimensions": null,
+    "value_evidence": null
+  }
+}

@@ -1,0 +1,835 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:9e71dcd5-1eae-4d3e-8b18-a59d96d61b1d",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-31T20:41:29Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "wp10-supply-sbom-generator",
+          "version": "1.0.0"
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "root:news-crawler@1.1.2",
+      "name": "news-crawler",
+      "version": "1.1.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-only"
+          }
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "wp10:constraints_sha256",
+        "value": "a59d06d2aeac502af1e6d0c707e4b6b2198e1e37f5aeab789b5c09716a23b391"
+      },
+      {
+        "name": "wp10:target_platform",
+        "value": "linux/amd64 CPython 3.12"
+      },
+      {
+        "name": "wp10:lock_source",
+        "value": "docker/constraints.txt (versions aligned to uv.lock)"
+      },
+      {
+        "name": "wp10:sca",
+        "value": "OSV API querybatch (see E:/news/docs/implementation-reports/wp10-sca-results.json)"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/annotated-doc@0.0.5",
+      "name": "annotated-doc",
+      "version": "0.0.5",
+      "purl": "pkg:pypi/annotated-doc@0.0.5",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/annotated-doc/0.0.5/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "annotated_doc-0.0.5-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/annotated-types@0.8.0",
+      "name": "annotated-types",
+      "version": "0.8.0",
+      "purl": "pkg:pypi/annotated-types@0.8.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/annotated-types/0.8.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "annotated_types-0.8.0-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/anyio@4.15.1",
+      "name": "anyio",
+      "version": "4.15.1",
+      "purl": "pkg:pypi/anyio@4.15.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/anyio/4.15.1/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "anyio-4.15.1-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/click@8.5.0",
+      "name": "click",
+      "version": "8.5.0",
+      "purl": "pkg:pypi/click@8.5.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/click/8.5.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "click-8.5.0-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/fastapi@0.162.0",
+      "name": "fastapi",
+      "version": "0.162.0",
+      "purl": "pkg:pypi/fastapi@0.162.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3785963de305dd09912426cb81f2d230fce98ab3521cdfe97265c8d14983128c"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/fastapi/0.162.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "fastapi-0.162.0-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/greenlet@3.5.5",
+      "name": "greenlet",
+      "version": "3.5.5",
+      "purl": "pkg:pypi/greenlet@3.5.5",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "12e2ee66c2aba86133f10fd99d6a8856c6d351ffb7be0e4d52ef2cc5fbb705b2"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "MIT AND PSF-2.0"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/greenlet/3.5.5/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "greenlet-3.5.5-cp312-cp312-musllinux_1_2_x86_64.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/h11@0.16.0",
+      "name": "h11",
+      "version": "0.16.0",
+      "purl": "pkg:pypi/h11@0.16.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/h11/0.16.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "h11-0.16.0-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/idna@3.20",
+      "name": "idna",
+      "version": "3.20",
+      "purl": "pkg:pypi/idna@3.20",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/idna/3.20/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "idna-3.20-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/lxml@6.1.0",
+      "name": "lxml",
+      "version": "6.1.0",
+      "purl": "pkg:pypi/lxml@6.1.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "264c605ab9c0e4aa1a679636f4582c4d3313700009fac3ec9c3412ed0d8f3e1d"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/lxml/6.1.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "lxml-6.1.0-cp312-cp312-musllinux_1_2_x86_64.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/opentelemetry-api@1.45.2",
+      "name": "opentelemetry-api",
+      "version": "1.45.2",
+      "purl": "pkg:pypi/opentelemetry-api@1.45.2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/opentelemetry-api/1.45.2/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "opentelemetry_api-1.45.2-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/playwright@1.62.0",
+      "name": "playwright",
+      "version": "1.62.0",
+      "purl": "pkg:pypi/playwright@1.62.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e5614fa89355d7081457680324bb219f79f69c423c5cb6fa250e30b0d8aebf1c"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/playwright/1.62.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "playwright-1.62.0-py3-none-win32.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pydantic@2.14.2",
+      "name": "pydantic",
+      "version": "2.14.2",
+      "purl": "pkg:pypi/pydantic@2.14.2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7efbf7507b937931cd32a5755acb00ea1cf5ccb1d4e8067a5850d5069e382118"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/pydantic/2.14.2/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "pydantic-2.14.2-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pydantic-core@2.50.2",
+      "name": "pydantic-core",
+      "version": "2.50.2",
+      "purl": "pkg:pypi/pydantic-core@2.50.2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "91238117cd296352f54f24117ff5a227bdea428865dba1244aa0cdd1424c0bc2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/pydantic-core/2.50.2/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "pydantic_core-2.50.2-cp312-cp312-musllinux_1_1_x86_64.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pyee@13.0.1",
+      "name": "pyee",
+      "version": "13.0.1",
+      "purl": "pkg:pypi/pyee@13.0.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "af2f8fede4171ef667dfded53f96e2ed0d6e6bd7ee3bb46437f77e3b57689228"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/pyee/13.0.1/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "pyee-13.0.1-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pyyaml@6.0.3",
+      "name": "pyyaml",
+      "version": "6.0.3",
+      "purl": "pkg:pypi/pyyaml@6.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "41715c910c881bc081f1e8872880d3c650acf13dfa8214bad49ed4cede7c34ea"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/pyyaml/6.0.3/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "pyyaml-6.0.3-cp312-cp312-musllinux_1_2_x86_64.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/starlette@1.10.0",
+      "name": "starlette",
+      "version": "1.10.0",
+      "purl": "pkg:pypi/starlette@1.10.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/starlette/1.10.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "starlette-1.10.0-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/typing-extensions@4.16.0",
+      "name": "typing-extensions",
+      "version": "4.16.0",
+      "purl": "pkg:pypi/typing-extensions@4.16.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "PSF-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/typing-extensions/4.16.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "typing_extensions-4.16.0-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/typing-inspection@0.4.4",
+      "name": "typing-inspection",
+      "version": "0.4.4",
+      "purl": "pkg:pypi/typing-inspection@0.4.4",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/typing-inspection/0.4.4/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "typing_inspection-0.4.4-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/uvicorn@0.54.0",
+      "name": "uvicorn",
+      "version": "0.54.0",
+      "purl": "pkg:pypi/uvicorn@0.54.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/uvicorn/0.54.0/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wp10:license_source",
+          "value": "pypi:license_expression"
+        },
+        {
+          "name": "wp10:selected_artifact",
+          "value": "uvicorn-0.54.0-py3-none-any.whl"
+        },
+        {
+          "name": "wp10:hash_selection",
+          "value": "PyPI JSON wheel matching cp312 linux x86_64, else py3-none-any, else sdist"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "root:news-crawler@1.1.2",
+      "dependsOn": [
+        "pkg:pypi/annotated-doc@0.0.5",
+        "pkg:pypi/annotated-types@0.8.0",
+        "pkg:pypi/anyio@4.15.1",
+        "pkg:pypi/click@8.5.0",
+        "pkg:pypi/fastapi@0.162.0",
+        "pkg:pypi/greenlet@3.5.5",
+        "pkg:pypi/h11@0.16.0",
+        "pkg:pypi/idna@3.20",
+        "pkg:pypi/lxml@6.1.0",
+        "pkg:pypi/opentelemetry-api@1.45.2",
+        "pkg:pypi/playwright@1.62.0",
+        "pkg:pypi/pydantic-core@2.50.2",
+        "pkg:pypi/pydantic@2.14.2",
+        "pkg:pypi/pyee@13.0.1",
+        "pkg:pypi/pyyaml@6.0.3",
+        "pkg:pypi/starlette@1.10.0",
+        "pkg:pypi/typing-extensions@4.16.0",
+        "pkg:pypi/typing-inspection@0.4.4",
+        "pkg:pypi/uvicorn@0.54.0"
+      ]
+    }
+  ]
+}

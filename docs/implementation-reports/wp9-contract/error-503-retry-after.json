@@ -1,0 +1,12 @@
+{
+  "http_status": 503,
+  "headers": {
+    "Retry-After": "3"
+  },
+  "body": {
+    "code": 50301,
+    "msg": "LLM 服务暂停，请稍后再试",
+    "data": null,
+    "details": null
+  }
+}

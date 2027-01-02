@@ -19,10 +19,13 @@ import hashlib
 import ipaddress
 import json
 import logging
+import os
+import random
 import re
 import socket
 import sqlite3
 import sys
+import threading
 import time
 import urllib.error
 from collections.abc import Callable
@@ -34,10 +37,20 @@ from zoneinfo import ZoneInfo
 import lxml.html
 from lxml import etree
 
+import analysis_contract
 import article_archive
+import reconcile_outbox
 from gne import GeneralNewsExtractor
 from gne.netguard import UnsafeUrlError, ensure_url_allowed
 from html_sanitize import sanitize_body_html
+from outbox import (
+    DrainConfig,
+    drain_outbox,
+    list_dead_events,
+    parse_retry_after,
+    plan_replay_dead,
+    replay_dead_events,
+)
 from url_extract import (
     BROWSER_FALLBACK_HTTP_CODES,
     MIN_CONTENT_LENGTH,
@@ -57,7 +70,7 @@ DEFAULT_DB_FILE = "news.db"
 # 锁等待时长与 sqlite3.connect(timeout=...) 保持一致，避免 PRAGMA 把
 # 30s 的连接超时悄悄压成 5s（并发写时更早报 database is locked）。
 DB_BUSY_TIMEOUT_MS = 30000
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 # HTTP 200 返回错误页时 no_content 行的 error 文案（dedupe_articles.py 复用）。
 ERROR_PAGE_MESSAGE = "页面为错误页（HTTP 200 返回错误页）"
 
@@ -90,6 +103,11 @@ CREATE TABLE IF NOT EXISTS articles (
     content_length INTEGER,
     -- 正文内容指纹（sha256，忽略空白差异），用于同站点多 URL 指向同一内容时去重。
     content_hash TEXT,
+    -- v13：跨服务分析输入指纹（news-analysis-input-v1），与上面去重用的
+    -- content_hash 语义分离；历史行迁移时保持 NULL，由新写入/补偿回填。
+    analysis_hash TEXT,
+    analysis_hash_version TEXT,
+    last_run_id  TEXT,
     raw_content  TEXT,
     -- 清洗后的正文 HTML（白名单标签/属性），供前端富文本渲染；历史行补列后为 NULL。
     body_html    TEXT,
@@ -129,6 +147,111 @@ CREATE INDEX IF NOT EXISTS idx_crawl_jobs_created_at
     ON crawl_jobs(created_at);
 CREATE INDEX IF NOT EXISTS idx_crawl_jobs_dedupe
     ON crawl_jobs(type, payload, status);
+
+-- v13 WP3：运行账本、来源状态、调度状态与 outbox（只存指针/hash，不存正文）。
+CREATE TABLE IF NOT EXISTS crawl_runs (
+    run_id            TEXT PRIMARY KEY,
+    namespace         TEXT NOT NULL DEFAULT 'news',
+    schedule_key      TEXT,
+    trigger           TEXT NOT NULL,
+    trigger_ref       TEXT,
+    started_at        TEXT NOT NULL,
+    finished_at       TEXT,
+    status            TEXT NOT NULL,
+    exit_code         INTEGER,
+    days              INTEGER,
+    since             TEXT,
+    cutoff_at         TEXT,
+    force             INTEGER NOT NULL DEFAULT 0,
+    workers           INTEGER,
+    limit_per_source  INTEGER,
+    planned_sources   INTEGER NOT NULL DEFAULT 0,
+    source_ok         INTEGER NOT NULL DEFAULT 0,
+    source_failed     INTEGER NOT NULL DEFAULT 0,
+    source_skipped    INTEGER NOT NULL DEFAULT 0,
+    counts_json       TEXT NOT NULL DEFAULT '{}',
+    error_category    TEXT,
+    error_summary     TEXT,
+    missed_slots_json TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS crawl_run_sources (
+    run_id            TEXT NOT NULL,
+    source            TEXT NOT NULL,
+    started_at        TEXT,
+    finished_at       TEXT,
+    status            TEXT NOT NULL,
+    list_pages        INTEGER NOT NULL DEFAULT 0,
+    stop_reason       TEXT,
+    entries_seen      INTEGER NOT NULL DEFAULT 0,
+    processed         INTEGER NOT NULL DEFAULT 0,
+    counts_json       TEXT NOT NULL DEFAULT '{}',
+    attempts          INTEGER NOT NULL DEFAULT 1,
+    error_category    TEXT,
+    error_summary     TEXT,
+    duration_ms       INTEGER,
+    PRIMARY KEY (run_id, source)
+);
+
+CREATE TABLE IF NOT EXISTS crawl_source_state (
+    source                TEXT PRIMARY KEY,
+    last_attempt_at       TEXT,
+    last_success_at       TEXT,
+    consecutive_failures  INTEGER NOT NULL DEFAULT 0,
+    next_earliest_at      TEXT,
+    last_error_category   TEXT,
+    updated_at            TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_state (
+    job_name              TEXT PRIMARY KEY,
+    last_scheduled_for    TEXT,
+    last_started_at       TEXT,
+    last_finished_at      TEXT,
+    last_run_id           TEXT,
+    next_retry_at         TEXT,
+    consecutive_failures  INTEGER NOT NULL DEFAULT 0,
+    updated_at            TEXT NOT NULL,
+    outbox_route_active   INTEGER NOT NULL DEFAULT 0,
+    last_outbox_readiness_json TEXT,
+    last_outbox_gate_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS article_outbox (
+    seq               INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id          TEXT NOT NULL UNIQUE,
+    namespace         TEXT NOT NULL DEFAULT 'news',
+    run_id            TEXT,
+    origin            TEXT NOT NULL DEFAULT 'crawl',
+    article_id        TEXT NOT NULL,
+    source            TEXT NOT NULL,
+    content_hash      TEXT NOT NULL,
+    hash_version      TEXT NOT NULL,
+    body_content_hash TEXT,
+    input_parts_json  TEXT NOT NULL DEFAULT '{}',
+    article_updated_at TEXT NOT NULL,
+    change_kind       TEXT NOT NULL,
+    payload_version   INTEGER NOT NULL DEFAULT 1,
+    status            TEXT NOT NULL DEFAULT 'pending',
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at   TEXT,
+    lease_owner       TEXT,
+    lease_until       TEXT,
+    last_error_code   TEXT,
+    last_error_summary TEXT,
+    first_attempt_at  TEXT,
+    last_error_kind   TEXT,
+    last_http_status  INTEGER,
+    payload_bytes     INTEGER,
+    dead_at           TEXT,
+    replay_count      INTEGER NOT NULL DEFAULT 0,
+    last_replay_at    TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    delivered_at      TEXT
+);
 """ + article_archive.SCHEMA_SQL
 
 
@@ -161,6 +284,62 @@ _PERFORMANCE_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_articles_content_hash_gap "
     "ON articles(content_hash) "
     "WHERE content_hash IS NULL AND content IS NOT NULL AND content <> ''",
+    # v13：/v1/articles/changes 的 updated_at 兜底游标稳定排序 + 分析指纹查询。
+    "CREATE INDEX IF NOT EXISTS idx_articles_updated_keyset "
+    "ON articles(status, updated_at, article_id)",
+    "CREATE INDEX IF NOT EXISTS idx_articles_analysis_hash "
+    "ON articles(analysis_hash)",
+    # WP8（索引 DDL，无 schema 版本变更）：项目申报 deadline 排序（表达式与
+    # query_articles 的 ORDER BY 逐字一致，
+    # 默认排空值在后），DESC/ASC 各一条避免升序仍需 TEMP B-TREE。
+    "CREATE INDEX IF NOT EXISTS idx_articles_status_deadline "
+    "ON articles(status, (NULLIF(deadline, '') IS NULL), deadline DESC, source, url)",
+    "CREATE INDEX IF NOT EXISTS idx_articles_status_deadline_asc "
+    "ON articles(status, (NULLIF(deadline, '') IS NULL), deadline ASC, source, url)",
+    # WP8（索引 DDL，无 schema 版本变更）：时间过滤 COUNT 的现代段
+    # （publish_time_utc 非空）按 status 精确范围计数；
+    # 历史回退行（UTC 为空）仍走墙钟比较，语义与原 OR 条件保持等价。
+    # 现代索引做成部分索引，避免 SQLite 在只有 status 条件的 COUNT/LIKE 查询上
+    # 误选更宽的 (status, publish_time_utc) 索引导致关键词计数退化。
+    "CREATE INDEX IF NOT EXISTS idx_articles_status_utc "
+    "ON articles(status, publish_time_utc) "
+    "WHERE publish_time_utc IS NOT NULL",
+    # 历史行（NULL/空串 UTC）单独覆盖索引，让历史段计数只扫描缺口行而不线性
+    # 回表扫现代行；条件表达式与 query_articles 历史段逐字一致。
+    "CREATE INDEX IF NOT EXISTS idx_articles_status_utc_legacy "
+    "ON articles(status, publish_time, publish_time_utc) "
+    "WHERE COALESCE(publish_time_utc, '') = ''",
+    # source + 时间范围：source 放在首列、时间在第二列，使指定 source 时直接
+    # 定位该来源再走时间范围（status 作尾列覆盖过滤），避免回表扫描时间范围内
+    # 全部来源的现代行；历史缺口同样为 source 前缀覆盖索引。
+    "CREATE INDEX IF NOT EXISTS idx_articles_source_utc_status "
+    "ON articles(source, publish_time_utc, status) "
+    "WHERE publish_time_utc IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_articles_source_legacy_utc_status "
+    "ON articles(source, publish_time, status, publish_time_utc) "
+    "WHERE COALESCE(publish_time_utc, '') = ''",
+    # v13：运行账本与 outbox 查询/claim 索引。
+    "CREATE INDEX IF NOT EXISTS idx_crawl_runs_started ON crawl_runs(started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_crawl_runs_status ON crawl_runs(status, started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_crawl_run_sources_source "
+    "ON crawl_run_sources(source, finished_at)",
+    "CREATE INDEX IF NOT EXISTS idx_article_outbox_pending "
+    "ON article_outbox(status, next_attempt_at, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_article_outbox_article "
+    "ON article_outbox(namespace, article_id, seq)",
+    # /v1/articles、详情与 /v1/articles/changes(updated_since) 的
+    # correlated MAX(seq) 只按 article_id 关联，不带 namespace；上面的
+    # (namespace, article_id, seq) 因前导列不匹配无法服务该子查询，
+    # SQLite 会对外层每一行全表扫描 article_outbox。单独补 (article_id, seq)
+    # 覆盖索引让子查询走 SEARCH ... USING COVERING INDEX。
+    "CREATE INDEX IF NOT EXISTS idx_article_outbox_article_seq "
+    "ON article_outbox(article_id, seq)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_article_outbox_active "
+    "ON article_outbox(namespace, article_id, content_hash, hash_version) "
+    "WHERE status IN ('pending', 'inflight')",
+    # v14（WP2）：dead 可观察查询（status, dead_at, seq）。
+    "CREATE INDEX IF NOT EXISTS idx_article_outbox_dead "
+    "ON article_outbox(status, dead_at, seq)",
 )
 
 
@@ -192,6 +371,146 @@ def content_hash_for(title: str | None, content: str | None) -> str:
     else:
         material = body
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def sync_article_analysis_state(
+    conn: sqlite3.Connection,
+    source: str,
+    url: str,
+    *,
+    run_id: str | None = None,
+    origin: str = "crawl",
+    namespace: str | None = None,
+    emit_outbox: bool = True,
+) -> dict[str, Any] | None:
+    """Refresh analysis_hash and enqueue a pointer-only outbox event in-transaction.
+
+    Callers must already have written the article row in the current transaction.
+    The outbox never stores title/body/content: only ids, hashes, timestamps and
+    per-part hashes. Non-ok rows do not emit analysis events.
+    """
+    row = conn.execute(
+        "SELECT article_id, source, title, list_title, content, raw_content, "
+        "publish_time, publish_time_utc, content_hash, analysis_hash, "
+        "analysis_hash_version, status, updated_at "
+        "FROM articles WHERE source = ? AND url = ?",
+        (source, url),
+    ).fetchone()
+    if row is None or row[11] != "ok":
+        return None
+    ns = analysis_contract.validate_namespace(
+        namespace if namespace is not None else analysis_contract.get_namespace()
+    )
+    article_id = str(row[0] or article_id_for(source, url))
+    snapshot = analysis_contract.compute_analysis_snapshot(
+        namespace=ns,
+        source=source,
+        title=row[2],
+        list_title=row[3],
+        content=row[4],
+        raw_content=row[5],
+        publish_time=row[6],
+        publish_time_utc=row[7],
+    )
+    new_hash = str(snapshot["content_hash"])
+    new_version = str(snapshot["hash_version"])
+    old_hash = row[9]
+    old_version = row[10]
+    body_content_hash = str(row[8] or "")
+    parts_json = json.dumps(
+        snapshot["input_parts"], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    conn.execute(
+        "UPDATE articles SET analysis_hash = ?, analysis_hash_version = ?, "
+        "last_run_id = COALESCE(?, last_run_id) WHERE source = ? AND url = ?",
+        (new_hash, new_version, run_id, source, url),
+    )
+    if not emit_outbox:
+        return {**snapshot, "event_seq": None}
+    now = analysis_contract.format_utc()
+    # 历史行可能没有 updated_at；outbox.article_updated_at 为 NOT NULL，缺失时
+    # 用事件写入时刻兜底，不改写 articles.updated_at 本身。
+    article_updated_at = row[12] or now
+    active = conn.execute(
+        "SELECT seq FROM article_outbox WHERE namespace = ? AND article_id = ? "
+        "AND content_hash = ? AND hash_version = ? "
+        "AND status IN ('pending', 'inflight') ORDER BY seq LIMIT 1",
+        (ns, article_id, new_hash, new_version),
+    ).fetchone()
+    if active is not None:
+        seq = int(active[0])
+        conn.execute(
+            "UPDATE article_outbox SET body_content_hash = ?, input_parts_json = ?, "
+            "article_updated_at = ?, updated_at = ?, run_id = COALESCE(?, run_id) "
+            "WHERE seq = ?",
+            (
+                body_content_hash,
+                parts_json,
+                article_updated_at,
+                now,
+                run_id,
+                seq,
+            ),
+        )
+        return {**snapshot, "event_seq": seq}
+    if old_hash == new_hash and old_version == new_version:
+        existing = conn.execute(
+            "SELECT 1 FROM article_outbox WHERE namespace = ? AND article_id = ? "
+            "AND content_hash = ? AND hash_version = ? AND status = 'delivered' LIMIT 1",
+            (ns, article_id, new_hash, new_version),
+        ).fetchone()
+        if existing is not None:
+            return {**snapshot, "event_seq": None}
+    any_event = conn.execute(
+        "SELECT 1 FROM article_outbox WHERE namespace = ? AND article_id = ? LIMIT 1",
+        (ns, article_id),
+    ).fetchone()
+    change_kind = "created" if any_event is None else "changed"
+    event_id = analysis_contract.new_id()
+    try:
+        cursor = conn.execute(
+            "INSERT INTO article_outbox ("
+            "event_id, namespace, run_id, origin, article_id, source, content_hash, "
+            "hash_version, body_content_hash, input_parts_json, article_updated_at, "
+            "change_kind, payload_version, status, attempts, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)",
+            (
+                event_id,
+                ns,
+                run_id,
+                origin,
+                article_id,
+                source,
+                new_hash,
+                new_version,
+                body_content_hash,
+                parts_json,
+                article_updated_at,
+                change_kind,
+                analysis_contract.PAYLOAD_VERSION,
+                now,
+                now,
+            ),
+        )
+        seq = int(cursor.lastrowid or 0)
+    except sqlite3.IntegrityError:
+        # A concurrent writer created the active event for the same version;
+        # fold our snapshot into that row instead of duplicating the event.
+        existing_active = conn.execute(
+            "SELECT seq FROM article_outbox WHERE namespace = ? AND article_id = ? "
+            "AND content_hash = ? AND hash_version = ? "
+            "AND status IN ('pending', 'inflight') ORDER BY seq LIMIT 1",
+            (ns, article_id, new_hash, new_version),
+        ).fetchone()
+        if existing_active is None:
+            raise
+        seq = int(existing_active[0])
+        conn.execute(
+            "UPDATE article_outbox SET body_content_hash = ?, input_parts_json = ?, "
+            "article_updated_at = ?, updated_at = ? WHERE seq = ?",
+            (body_content_hash, parts_json, article_updated_at, now, seq),
+        )
+    return {**snapshot, "event_seq": seq}
 
 
 def find_duplicate_target(
@@ -257,7 +576,7 @@ def write_transaction(conn: sqlite3.Connection):
             raise
         conn.execute("RELEASE news_write")
         return
-    conn.execute("BEGIN IMMEDIATE")
+    analysis_contract.begin_immediate_with_retry(conn)
     try:
         yield
     except BaseException:
@@ -839,6 +1158,33 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         row[0]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
     }
+    table_names = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    outbox_columns = {row[1] for row in conn.execute("PRAGMA table_info(article_outbox)")}
+    scheduler_columns = {row[1] for row in conn.execute("PRAGMA table_info(scheduler_state)")}
+    outbox_required_columns = {
+        "first_attempt_at",
+        "last_error_kind",
+        "last_http_status",
+        "payload_bytes",
+        "dead_at",
+        "replay_count",
+        "last_replay_at",
+    }
+    scheduler_required_columns = {
+        "outbox_route_active",
+        "last_outbox_readiness_json",
+        "last_outbox_gate_at",
+    }
+    required_tables = {
+        "crawl_runs",
+        "crawl_run_sources",
+        "crawl_source_state",
+        "scheduler_state",
+        "article_outbox",
+    }
     # 只有“版本号到位、列齐全、性能索引齐全”才跳过迁移：手工改库、降级、
     # 中途异常都可能让 user_version 已置位而结构缺失，此时早退会让后续
     # INSERT/SELECT 报错或让查询退化成全表排序。
@@ -874,10 +1220,16 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
             "deadline_raw",
             "project_status",
             "content_hash",
+            "analysis_hash",
+            "analysis_hash_version",
+            "last_run_id",
         } <= columns
+        and required_tables <= table_names
         and required_indexes <= indexes
         and "trg_articles_content_hash_sync" in trigger_names
         and not has_hash_gap
+        and outbox_required_columns <= outbox_columns
+        and scheduler_required_columns <= scheduler_columns
     ):
         return
     if "article_id" not in columns:
@@ -908,6 +1260,36 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     # v11：正文内容指纹（同站点多 URL 指向同一内容时去重）；老库补列后回填。
     if "content_hash" not in columns:
         conn.execute("ALTER TABLE articles ADD COLUMN content_hash TEXT")
+    # v13：分析输入指纹与最近运行 ID；历史行保持 NULL，不在迁移里全表重算。
+    for column in ("analysis_hash", "analysis_hash_version", "last_run_id"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE articles ADD COLUMN {column} TEXT")
+
+    # v14（WP2）：outbox dead 可观察/重放字段与 scheduler readiness 门禁状态。
+    # 只做 additive ALTER；article_outbox.payload_version 旧值不改写。
+    for column, ddl in (
+        ("first_attempt_at", "TEXT"),
+        ("last_error_kind", "TEXT"),
+        ("last_http_status", "INTEGER"),
+        ("payload_bytes", "INTEGER"),
+        ("dead_at", "TEXT"),
+        ("replay_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_replay_at", "TEXT"),
+    ):
+        if column not in outbox_columns:
+            conn.execute(f"ALTER TABLE article_outbox ADD COLUMN {column} {ddl}")
+    for column, ddl in (
+        ("outbox_route_active", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_outbox_readiness_json", "TEXT"),
+        ("last_outbox_gate_at", "TEXT"),
+    ):
+        if column not in scheduler_columns:
+            conn.execute(f"ALTER TABLE scheduler_state ADD COLUMN {column} {ddl}")
+    # 历史 dead 行（若有）一次性补 dead_at=updated_at；非 dead 行保持 NULL。
+    conn.execute(
+        "UPDATE article_outbox SET dead_at = COALESCE(dead_at, updated_at) "
+        "WHERE status = 'dead' AND dead_at IS NULL"
+    )
 
     # 分批回填，避免大库一次性 fetchall 占满内存；仍在同一事务内，保证
     # article_id 全部回填后才会置位 user_version。用 rowid 键集分页而不是
@@ -1826,26 +2208,112 @@ def parse_list_items(html: str, source: dict, base_url: str) -> list[dict]:
     return items
 
 
+_LIST_FETCH_LOCAL = threading.local()
+
+
+def _list_fetch_state() -> dict[str, dict[str, Any]]:
+    state = getattr(_LIST_FETCH_LOCAL, "failures", None)
+    if state is None:
+        state = {}
+        _LIST_FETCH_LOCAL.failures = state
+    return state
+
+
+def _failure_detail(
+    exc: BaseException, *, category_override: str | None = None
+) -> dict[str, Any]:
+    category, retry_after = classify_source_error(exc)
+    if category_override and category not in ("rate_limit", "auth", "timeout"):
+        category = category_override
+    return {
+        "error_category": category,
+        "retry_after": retry_after,
+        "error_summary": analysis_contract.sanitize_error_summary(
+            f"{type(exc).__name__}: {exc}"
+        ),
+    }
+
+
+def _record_list_fetch_failure(url: str, detail: dict[str, Any]) -> None:
+    _list_fetch_state()[url] = detail
+
+
+def _pop_list_fetch_failure(url: str) -> dict[str, Any] | None:
+    return _list_fetch_state().pop(url, None)
+
+
 def fetch_list_html(
     url: str,
     render: bool,
     *,
     url_validator: Callable[[str], None] | None = None,
 ) -> str | None:
+    safe_url = analysis_contract.sanitize_url_for_log(url, limit=200)
+    _pop_list_fetch_failure(url)
     if render:
-        return fetch_html_with_browser(url, url_validator=url_validator)
+        try:
+            html = fetch_html_with_browser(url, url_validator=url_validator)
+        except Exception as exc:
+            _record_list_fetch_failure(url, _failure_detail(exc, category_override="render"))
+            return None
+        if not html:
+            _record_list_fetch_failure(
+                url,
+                {
+                    "error_category": "render",
+                    "retry_after": None,
+                    "error_summary": "browser render returned empty content",
+                },
+            )
+        return html
     try:
-        return fetch_html(url, url_validator=url_validator)
+        html = fetch_html(url, url_validator=url_validator)
+        return html
     except urllib.error.HTTPError as exc:
+        detail = _failure_detail(exc)
         # 与文章页同一套规则：404/410/500 渲染后仍是同样错误，不值得再启浏览器。
         if exc.code not in BROWSER_FALLBACK_HTTP_CODES:
-            LOG.warning("直接抓取列表失败 %s (HTTP %s)，不回退浏览器。", url, exc.code)
+            _record_list_fetch_failure(url, detail)
+            LOG.warning("直接抓取列表失败 %s (HTTP %s)，不回退浏览器。", safe_url, exc.code)
             return None
-        LOG.warning("直接抓取列表被拒绝 %s (HTTP %s)，尝试浏览器。", url, exc.code)
-        return fetch_html_with_browser(url, url_validator=url_validator)
+        LOG.warning("直接抓取列表被拒绝 %s (HTTP %s)，尝试浏览器。", safe_url, exc.code)
+        try:
+            rendered = fetch_html_with_browser(url, url_validator=url_validator)
+        except Exception as exc2:
+            rendered = None
+            browser_detail: dict[str, Any] | None = _failure_detail(
+                exc2, category_override="render"
+            )
+        else:
+            browser_detail = None
+        if rendered:
+            return rendered
+        chosen = (
+            detail
+            if detail["error_category"] in ("rate_limit", "auth", "timeout")
+            else (browser_detail or detail)
+        )
+        _record_list_fetch_failure(url, chosen)
+        return None
     except Exception as exc:
-        LOG.warning("直接抓取列表失败 %s (%s)，尝试浏览器。", url, exc)
-        return fetch_html_with_browser(url, url_validator=url_validator)
+        detail = _failure_detail(exc)
+        LOG.warning("直接抓取列表失败 %s (%s)，尝试浏览器。", safe_url, type(exc).__name__)
+        try:
+            rendered = fetch_html_with_browser(url, url_validator=url_validator)
+        except Exception as exc2:
+            rendered = None
+            browser_detail = _failure_detail(exc2, category_override="render")
+        else:
+            browser_detail = None
+        if rendered:
+            return rendered
+        chosen = (
+            detail
+            if detail["error_category"] in ("rate_limit", "auth", "timeout")
+            else (browser_detail or detail)
+        )
+        _record_list_fetch_failure(url, chosen)
+        return None
 
 
 def _url_origin(value: str) -> tuple[str, str, int] | None:
@@ -2507,7 +2975,8 @@ def _api_fill_detail(
         }
         if len(filtered_headers) != len(request_headers):
             LOG.warning(
-                "站点接口详情与列表接口不同源，已移除敏感请求头：%s", url
+                "站点接口详情与列表接口不同源，已移除敏感请求头：%s",
+                analysis_contract.sanitize_url_for_log(url),
             )
         request_headers = filtered_headers
 
@@ -2523,7 +2992,11 @@ def _api_fill_detail(
             form_payload=settings["payload_format"] == "form",
         )
     except Exception as exc:  # noqa: BLE001 - 单篇详情失败不应丢整页列表
-        LOG.warning("接口详情获取失败，保留列表字段：%s（%s）", url, exc)
+        LOG.warning(
+            "接口详情获取失败，保留列表字段：%s（%s）",
+            analysis_contract.sanitize_url_for_log(url),
+            analysis_contract.sanitize_log_text(exc),
+        )
         return
     if isinstance(detail, list):
         detail = detail[0] if detail else {}
@@ -2567,7 +3040,7 @@ def _api_item_to_entry(
                 "站点 %r 的接口条目缺少 id 字段 %r，无法套用 url_template，已跳过：%r",
                 source.get("name"),
                 settings["id_field"],
-                title,
+                str(title)[:100],
             )
             return None
         raw_url = settings["url_template"].replace("{id}", quote(item_id, safe=""))
@@ -2578,7 +3051,7 @@ def _api_item_to_entry(
             "站点 %r 的接口条目缺少链接字段 %r，已跳过：%r",
             source.get("name"),
             settings["url_field"],
-            title,
+            str(title)[:100],
         )
         return None
     # 接口常返回 "/p/1.html" 这类相对路径：HTML 路径在 parse_list_items 里
@@ -2596,16 +3069,16 @@ def _api_item_to_entry(
         LOG.warning(
             "站点 %r 的接口条目链接无法解析，已跳过：%r（%r）",
             source.get("name"),
-            title,
-            raw_url,
+            str(title)[:100],
+            analysis_contract.sanitize_url_for_log(raw_url),
         )
         return None
     if not _is_http_url(url):
         LOG.warning(
             "站点 %r 的接口条目链接不是 http(s)，已跳过：%r（%r）",
             source.get("name"),
-            title,
-            raw_url,
+            str(title)[:100],
+            analysis_contract.sanitize_url_for_log(raw_url),
         )
         return None
     date_text = clean_text(_dig(item, settings["date_field"]))
@@ -2706,6 +3179,7 @@ def _collect_datastore_entries(
     pages = 0
     known_streak = 0
     stop_reason = "done"
+    failure_detail: dict[str, Any] | None = None
     total = settings["total"] or None
     delay = float(source.get("delay", 0) or 0)
     is_project = source.get("listing_type") == "project_application"
@@ -2716,17 +3190,28 @@ def _collect_datastore_entries(
             "pages": 0,
             "page_urls": [],
             "stop_reason": "fetch_failed",
+            "stop_detail": {
+                "error_category": "config",
+                "retry_after": None,
+                "error_summary": "datastore list_url missing",
+            },
         }
     render = bool(source.get("render"))
     page_validator = _pagination_url_validator(source)
 
     html = fetch_list_html(list_url, render, url_validator=page_validator)
     if not html:
+        failure_detail = _pop_list_fetch_failure(list_url) or {
+            "error_category": "network",
+            "retry_after": None,
+            "error_summary": "列表页抓取失败",
+        }
         return {
             "items": [],
             "pages": 0,
             "page_urls": [],
             "stop_reason": "fetch_failed",
+            "stop_detail": failure_detail,
         }
     pages = 1
     page_urls.append(list_url)
@@ -2814,8 +3299,13 @@ def _collect_datastore_entries(
                     legacy_renegotiation=settings["legacy_ssl"],
                 )
             except Exception as exc:
-                LOG.warning("datastore 翻页失败（第 %d 页）：%s", page, exc)
+                LOG.warning(
+                    "datastore 翻页失败（第 %d 页）：%s",
+                    page,
+                    analysis_contract.sanitize_log_text(exc),
+                )
                 stop_reason = "fetch_failed"
+                failure_detail = _failure_detail(exc)
                 break
             pages = page
             page_urls.append(page_url)
@@ -2869,12 +3359,15 @@ def _collect_datastore_entries(
         len(all_items),
         f"，记录总数 {total}" if total is not None else "",
     )
-    return {
+    result: dict[str, Any] = {
         "items": all_items,
         "pages": pages,
         "page_urls": page_urls,
         "stop_reason": stop_reason,
     }
+    if failure_detail is not None:
+        result["stop_detail"] = failure_detail
+    return result
 
 
 def _collect_api_entries(
@@ -2903,6 +3396,7 @@ def _collect_api_entries(
     pages = 0
     known_streak = 0
     stop_reason = "done"
+    failure_detail = None
     total: int | None = None
 
     for offset in range(settings["max_pages"]):
@@ -2931,8 +3425,13 @@ def _collect_api_entries(
                 form_payload=settings["payload_format"] == "form",
             )
         except Exception as exc:
-            LOG.warning("接口翻页失败（第 %d 页）：%s", page, exc)
+            LOG.warning(
+                "接口翻页失败（第 %d 页）：%s",
+                page,
+                analysis_contract.sanitize_log_text(exc),
+            )
             stop_reason = "fetch_failed"
+            failure_detail = _failure_detail(exc)
             break
         if settings["html_path"]:
             html_fragment = _dig(data, settings["html_path"])
@@ -3038,12 +3537,15 @@ def _collect_api_entries(
         len(all_items),
         f"，接口报告总数 {total}" if total is not None else "",
     )
-    return {
+    result: dict[str, Any] = {
         "items": all_items,
         "pages": pages,
         "page_urls": page_urls,
         "stop_reason": stop_reason,
     }
+    if failure_detail is not None:
+        result["stop_detail"] = failure_detail
+    return result
 
 
 def collect_list_entries_detailed(
@@ -3087,6 +3589,7 @@ def collect_list_entries_detailed(
     fixed_failed = False
     fixed_empty = False
     stop_reason = "done"
+    failure_detail = None
     render = bool(source.get("render"))
     delay = float(source.get("delay", 0))
     page_validator = _pagination_url_validator(source)
@@ -3101,15 +3604,33 @@ def collect_list_entries_detailed(
         visited_pages.add(page_url)
         html = fetch_list_html(page_url, render, url_validator=page_validator)
         if not html:
+            page_detail = _pop_list_fetch_failure(page_url) or {
+                "error_category": "network",
+                "retry_after": None,
+                "error_summary": "列表页抓取失败",
+            }
             if fixed_mode:
                 fixed_failed = True
-                LOG.warning("固定列表页抓取失败，继续下一页：%s", page_url)
+                if failure_detail is None or page_detail["error_category"] in (
+                    "rate_limit",
+                    "auth",
+                    "timeout",
+                ):
+                    failure_detail = page_detail
+                LOG.warning(
+                    "固定列表页抓取失败，继续下一页：%s",
+                    analysis_contract.sanitize_url_for_log(page_url),
+                )
                 continue
             stop_reason = "fetch_failed"
+            failure_detail = page_detail
             break
         items = parse_list_items(html, source, page_url)
         if not items and not render:
-            LOG.info("列表解析为空，尝试 Chrome 渲染 %s", page_url)
+            LOG.info(
+                "列表解析为空，尝试 Chrome 渲染 %s",
+                analysis_contract.sanitize_url_for_log(page_url),
+            )
             rendered = fetch_html_with_browser(page_url, url_validator=page_validator)
             if rendered:
                 # 后续找下一页/模板探测必须基于渲染后的 DOM。
@@ -3120,7 +3641,10 @@ def collect_list_entries_detailed(
         if not items:
             if fixed_mode:
                 fixed_empty = True
-                LOG.warning("固定列表页没有解析到条目，继续下一页：%s", page_url)
+                LOG.warning(
+                    "固定列表页没有解析到条目，继续下一页：%s",
+                    analysis_contract.sanitize_url_for_log(page_url),
+                )
                 continue
             stop_reason = "empty"
             break
@@ -3172,12 +3696,15 @@ def collect_list_entries_detailed(
             stop_reason = "fetch_failed"
         elif fixed_empty:
             stop_reason = "empty"
-    return {
+    result = {
         "items": all_items,
         "pages": pages,
         "page_urls": page_urls,
         "stop_reason": stop_reason,
     }
+    if failure_detail is not None and stop_reason == "fetch_failed":
+        result["stop_detail"] = failure_detail
+    return result
 
 
 def collect_list_entries(
@@ -3210,16 +3737,31 @@ def fetch_article_html(
         # 404/410/500 之类渲染后仍然是同样的错误，回退只会白等一次浏览器
         # 启动（实测单条 1.84s）；只有“被拒绝”的错误才值得换浏览器再试。
         if exc.code not in BROWSER_FALLBACK_HTTP_CODES:
-            LOG.warning("直接抓取文章失败 %s (HTTP %s)，不回退浏览器。", url, exc.code)
+            LOG.warning(
+                "直接抓取文章失败 %s (HTTP %s)，不回退浏览器。",
+                analysis_contract.sanitize_url_for_log(url),
+                exc.code,
+            )
             return None
-        LOG.warning("直接抓取文章被拒绝 %s (HTTP %s)，尝试浏览器。", url, exc.code)
+        LOG.warning(
+            "直接抓取文章被拒绝 %s (HTTP %s)，尝试浏览器。",
+            analysis_contract.sanitize_url_for_log(url),
+            exc.code,
+        )
         rendered = fetch_html_with_browser(url, url_validator=url_validator)
         return (rendered, True) if rendered else None
     except UnsafeUrlError:
-        LOG.warning("文章地址被安全校验拒绝：%s", url)
+        LOG.warning(
+            "文章地址被安全校验拒绝：%s",
+            analysis_contract.sanitize_url_for_log(url),
+        )
         return None
     except Exception as exc:
-        LOG.warning("直接抓取文章失败 %s (%s)，尝试浏览器。", url, exc)
+        LOG.warning(
+            "直接抓取文章失败 %s (%s)，尝试浏览器。",
+            analysis_contract.sanitize_url_for_log(url),
+            analysis_contract.sanitize_log_text(exc),
+        )
         rendered = fetch_html_with_browser(url, url_validator=url_validator)
         return (rendered, True) if rendered else None
 
@@ -3285,6 +3827,10 @@ def save_article(
     archive_kind: str = "",
     archive_content_type: str = "text/html; charset=utf-8",
     commit: bool = True,
+    run_id: str | None = None,
+    emit_outbox: bool = True,
+    namespace: str | None = None,
+    origin: str = "crawl",
 ) -> str:
     """Insert or update one article with partial-update semantics.
 
@@ -3307,7 +3853,10 @@ def save_article(
     stamp = now_iso()
     if not content_hash and content:
         content_hash = content_hash_for(title or list_title, content)
-    conn.execute(
+    if commit and not conn.in_transaction:
+        analysis_contract.begin_immediate_with_retry(conn)
+    try:
+        conn.execute(
         """
         INSERT INTO articles (
             article_id, source, url, list_title, title, publish_time,
@@ -3395,9 +3944,23 @@ def save_article(
             stamp,
             stamp,
         ),
-    )
+        )
+        sync_article_analysis_state(
+            conn,
+            source,
+            url,
+            run_id=run_id,
+            origin=origin,
+            namespace=namespace,
+            emit_outbox=emit_outbox,
+        )
+        if commit:
+            conn.commit()
+    except BaseException:
+        if commit:
+            conn.rollback()
+        raise
     if commit:
-        conn.commit()
         # 原文归档是旁路能力：写盘/索引失败只记日志，不能把已成功入库的文章
         # 改写成抓取失败。相同内容按 sha256 去重，重复抓取不会重复占盘。
         # commit=False 时由调用方在提交后调用 archive_saved_article，
@@ -3437,7 +4000,10 @@ def archive_saved_article(
             content_type=content_type,
         )
     except Exception:
-        LOG.exception("归档原文失败（不影响文章入库）: %s", url)
+        LOG.exception(
+            "归档原文失败（不影响文章入库）: %s",
+            analysis_contract.sanitize_url_for_log(url),
+        )
 
 
 def should_skip_stored(
@@ -3511,6 +4077,8 @@ def _refresh_project_listing(
     publish_text: str = "",
     publish_raw: str = "",
     has_date_xpath: bool = False,
+    run_id: str | None = None,
+    namespace: str | None = None,
 ) -> str | None:
     """刷新已入库项目行的列表字段与窗口状态，不抓详情。
 
@@ -3691,7 +4259,7 @@ def _refresh_project_listing(
         LOG.warning(
             "站点 %r 的项目行 %s 本次列表日期解析失败，沿用旧发布时间 %r（来源 %r）",
             source_name,
-            url,
+            analysis_contract.sanitize_url_for_log(url),
             new_publish,
             new_publish_source or "空",
         )
@@ -3703,7 +4271,7 @@ def _refresh_project_listing(
                 "站点 %r 的项目行 %s 沿用旧发布时间 %r 但缺少行内时区，"
                 "按站点当前时区 %r 换算 publish_time_utc",
                 source_name,
-                url,
+                analysis_contract.sanitize_url_for_log(url),
                 new_publish,
                 timezone_name,
             )
@@ -3714,7 +4282,7 @@ def _refresh_project_listing(
                 "站点 %r 的项目行 %s 缺少可用时区（站点配置与行内均未提供），"
                 "publish_time_utc 留空",
                 source_name,
-                url,
+                analysis_contract.sanitize_url_for_log(url),
             )
     if tz_config_missing:
         # 站点配置缺 timezone 属于配置问题，按行内旧时区换算并提示修正。
@@ -3722,7 +4290,7 @@ def _refresh_project_listing(
             LOG.warning(
                 "站点 %r 未配置 timezone，项目行 %s 沿用行内时区 %r 换算 publish_time_utc",
                 source_name,
-                url,
+                analysis_contract.sanitize_url_for_log(url),
                 new_timezone,
             )
         else:
@@ -3730,37 +4298,45 @@ def _refresh_project_listing(
                 "站点 %r 未配置 timezone，项目行 %s 也没有行内时区，"
                 "publish_time_utc 留空",
                 source_name,
-                url,
+                analysis_contract.sanitize_url_for_log(url),
             )
     # publish_time 在这里按 source 一起写：只有配置了 date_xpath 的站点才有值，
     # 其余站点写空串，与「项目行不伪装发布时间」的语义保持一致。
     utc_value = new_publish_utc or None
-    conn.execute(
-        "UPDATE articles SET title = ?, list_title = ?, deadline = ?, deadline_raw = ?, "
-        "project_status = ?, status = ?, publish_time = ?, publish_time_utc = ?, "
-        "publish_time_source = ?, publish_time_raw = ?, list_publish_time = ?, "
-        "timezone = ?, title_source = 'list_title', updated_at = ? "
-        "WHERE source = ? AND url = ?",
-        (
-            new_title,
-            new_title,
-            new_deadline,
-            new_raw,
-            new_project_status,
-            new_status,
-            new_publish,
-            utc_value,
-            new_publish_source,
-            new_publish_raw,
-            new_list_publish,
-            # 空串写成 NULL：行内时区缺失保持「口径未知」，不要留一个空串值。
-            new_timezone or None,
-            now_iso(),
+    with write_transaction(conn):
+        conn.execute(
+            "UPDATE articles SET title = ?, list_title = ?, deadline = ?, deadline_raw = ?, "
+            "project_status = ?, status = ?, publish_time = ?, publish_time_utc = ?, "
+            "publish_time_source = ?, publish_time_raw = ?, list_publish_time = ?, "
+            "timezone = ?, title_source = 'list_title', updated_at = ? "
+            "WHERE source = ? AND url = ?",
+            (
+                new_title,
+                new_title,
+                new_deadline,
+                new_raw,
+                new_project_status,
+                new_status,
+                new_publish,
+                utc_value,
+                new_publish_source,
+                new_publish_raw,
+                new_list_publish,
+                # 空串写成 NULL：行内时区缺失保持「口径未知」，不要留一个空串值。
+                new_timezone or None,
+                now_iso(),
+                source_name,
+                url,
+            ),
+        )
+        sync_article_analysis_state(
+            conn,
             source_name,
             url,
-        ),
-    )
-    conn.commit()
+            run_id=run_id,
+            namespace=namespace,
+            origin="crawl",
+        )
     if new_status == "ok" and content_required and (old_status == "old" or content_missing):
         return "retry"
     return new_status
@@ -3773,6 +4349,8 @@ def _process_project_entry(
     cutoff: dt.datetime,
     force: bool,
     delay: float = 0.0,
+    run_id: str | None = None,
+    namespace: str | None = None,
 ) -> str:
     """处理项目申报列表条目（listing_type=project_application）。
 
@@ -3810,7 +4388,7 @@ def _process_project_entry(
             "[%s] 无法解析项目截止时间 %r，deadline 留空：%s",
             source_name,
             deadline_raw,
-            url,
+            analysis_contract.sanitize_url_for_log(url),
         )
 
     # 已入库的项目行也要用本次列表数据刷新截止时间、申报状态和窗口状态；
@@ -3831,6 +4409,8 @@ def _process_project_entry(
             publish_text,
             publish_raw,
             bool(source.get("date_xpath")),
+            run_id=run_id,
+            namespace=namespace,
         )
         if refreshed is not None and refreshed != "retry":
             return refreshed
@@ -3901,6 +4481,8 @@ def _process_project_entry(
                 timezone=tz_name if publish_text else "",
                 status=status,
                 commit=False,
+                run_id=run_id,
+                namespace=namespace,
                 **kwargs,
             )
             if not publish_text and not source.get("date_xpath"):
@@ -3983,10 +4565,21 @@ def process_entry(
     cutoff: dt.datetime,
     force: bool,
     delay: float = 0.0,
+    run_id: str | None = None,
+    namespace: str | None = None,
 ) -> str:
     """处理单篇文章：去重、时间过滤、抓取、抽取并入库，返回处理结果标签。"""
     if source.get("listing_type") == "project_application":
-        return _process_project_entry(conn, source, entry, cutoff, force, delay)
+        return _process_project_entry(
+            conn,
+            source,
+            entry,
+            cutoff,
+            force,
+            delay,
+            run_id=run_id,
+            namespace=namespace,
+        )
     url = entry["url"]
     source_name = source["name"]
     # load_config 已把空串/非法值归一；直接构造 source 的调用方（测试、
@@ -4023,6 +4616,8 @@ def process_entry(
             title_source="list_title" if entry.get("title") else "",
             timezone=tz_name,
             status="old",
+            run_id=run_id,
+            namespace=namespace,
         )
         return "old"
 
@@ -4071,6 +4666,8 @@ def process_entry(
                 list_publish_time=list_publish_text,
                 status="error",
                 error="抓取 HTML 失败（直接抓取和浏览器回退均失败）",
+                run_id=run_id,
+                namespace=namespace,
             )
             return "error"
         html, already_rendered = fetched
@@ -4099,6 +4696,8 @@ def process_entry(
                 archive_payload=archive_payload,
                 archive_kind=archive_kind,
                 archive_content_type=archive_content_type,
+                run_id=run_id,
+                namespace=namespace,
             )
             return "no_content"
 
@@ -4123,6 +4722,8 @@ def process_entry(
             archive_payload=archive_payload,
             archive_kind=archive_kind,
             archive_content_type=archive_content_type,
+            run_id=run_id,
+            namespace=namespace,
         )
         return "no_content"
     publish_raw = clean_text(result.get("publish_time"))
@@ -4170,7 +4771,7 @@ def process_entry(
         ) > date_skew_days:
             LOG.warning(
                 "文章 %s 详情日期 %s 与列表日期 %s 相差超过 %d 天，改用列表日期",
-                url,
+                analysis_contract.sanitize_url_for_log(url),
                 publish_dt.isoformat(),
                 list_date.isoformat(),
                 date_skew_days,
@@ -4210,6 +4811,8 @@ def process_entry(
             archive_payload=archive_payload,
             archive_kind=archive_kind,
             archive_content_type=archive_content_type,
+            run_id=run_id,
+            namespace=namespace,
         )
         return "old"
 
@@ -4234,6 +4837,8 @@ def process_entry(
             archive_payload=archive_payload,
             archive_kind=archive_kind,
             archive_content_type=archive_content_type,
+            run_id=run_id,
+            namespace=namespace,
         )
         return "unknown_date"
 
@@ -4258,8 +4863,8 @@ def process_entry(
             LOG.info(
                 "[%s] 内容重复，合并到 %s：%s",
                 source_name,
-                canonical_url,
-                url,
+                analysis_contract.sanitize_url_for_log(canonical_url),
+                analysis_contract.sanitize_url_for_log(url),
             )
             save_article(
                 conn,
@@ -4282,6 +4887,8 @@ def process_entry(
                 status="duplicate",
                 error=f"内容与 {canonical_url} 重复",
                 commit=False,
+                run_id=run_id,
+                namespace=namespace,
             )
             result_status = "duplicate"
         else:
@@ -4305,6 +4912,8 @@ def process_entry(
                 images=normalize_images_for_update(result.get("images"), url),
                 status="ok",
                 commit=False,
+                run_id=run_id,
+                namespace=namespace,
             )
             if archive_payload is not None and archive_kind:
                 archive_to_write = {
@@ -4321,6 +4930,199 @@ def process_entry(
     return result_status
 
 
+def classify_source_error(exc: BaseException) -> tuple[str, float | None]:
+    """Map a source-level exception to the WP3 error category and Retry-After."""
+    retry_after: float | None = None
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            retry_after = parse_retry_after(
+                analysis_contract.header_value(exc.headers, "retry-after")
+            )
+        except Exception:
+            retry_after = None
+        code = int(exc.code)
+        if code == 429:
+            return "rate_limit", retry_after
+        if code in (401, 403):
+            return "auth", retry_after
+        if code in (408, 504):
+            return "timeout", retry_after
+        return "network", retry_after
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "timeout", None
+    if isinstance(exc, sqlite3.OperationalError):
+        message = str(exc).lower()
+        if "locked" in message or "busy" in message:
+            return "db_busy", None
+        return "internal", None
+    if isinstance(exc, (ValueError, KeyError)):
+        return "config", None
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            return "timeout", None
+        return "network", None
+    if isinstance(exc, (ConnectionError, OSError)):
+        return "network", None
+    message = str(exc).lower()
+    if "timeout" in message or "timed out" in message:
+        return "timeout", None
+    if "429" in message or "rate limit" in message:
+        return "rate_limit", None
+    if "locked" in message or "busy" in message:
+        return "db_busy", None
+    if "captcha" in message or "403" in message or "forbidden" in message:
+        return "auth", None
+    return "internal", None
+
+
+def _source_retry_settings(source: dict) -> tuple[float, float, float, float]:
+    """Return (backoff_base, backoff_max, min_interval) with safe validation."""
+
+    def _number(
+        key: str, env_name: str, default: float, minimum: float, maximum: float
+    ) -> float:
+        raw = source.get(key)
+        if raw is None or str(raw).strip() == "":
+            raw = os.getenv(env_name, str(default))
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            LOG.warning("站点配置 %s=%r 非法，回退默认 %s", key, raw, default)
+            return default
+        if not (minimum <= value <= maximum):
+            LOG.warning(
+                "站点配置 %s=%r 超出范围 %s-%s，回退默认 %s",
+                key,
+                raw,
+                minimum,
+                maximum,
+                default,
+            )
+            return default
+        return value
+
+    base = _number(
+        "backoff_base_seconds", "CRAWL_SOURCE_BACKOFF_BASE_SECONDS", 30.0, 0.1, 86400.0
+    )
+    cap = _number(
+        "backoff_max_seconds", "CRAWL_SOURCE_BACKOFF_MAX_SECONDS", 3600.0, 0.1, 604800.0
+    )
+    if cap < base:
+        LOG.warning("站点配置 backoff_max_seconds < backoff_base_seconds，回退 3600")
+        cap = max(base, 3600.0)
+    min_interval = _number(
+        "min_interval_seconds", "CRAWL_SOURCE_MIN_INTERVAL_SECONDS", 0.0, 0.0, 86400.0
+    )
+    lease_seconds = _number(
+        "lease_seconds", "CRAWL_SOURCE_LEASE_SECONDS", 300.0, 1.0, 86400.0
+    )
+    return base, cap, min_interval, lease_seconds
+
+
+def _is_future_utc(value: str | None, now_dt: dt.datetime) -> bool:
+    parsed = analysis_contract.parse_utc(value)
+    return parsed is not None and parsed > now_dt
+
+
+def _record_run_source(
+    conn: sqlite3.Connection,
+    run_id: str | None,
+    source_name: str,
+    *,
+    started_at: str,
+    finished_at: str,
+    status: str,
+    list_pages: int,
+    stop_reason: str,
+    entries_seen: int,
+    processed: int,
+    counts: dict[str, int],
+    error_category: str | None,
+    error_summary: str,
+    duration_ms: int,
+) -> None:
+    if not run_id:
+        return
+    conn.execute(
+        "INSERT INTO crawl_run_sources ("
+        "run_id, source, started_at, finished_at, status, list_pages, stop_reason, "
+        "entries_seen, processed, counts_json, attempts, error_category, error_summary, "
+        "duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) "
+        "ON CONFLICT(run_id, source) DO UPDATE SET "
+        "started_at = excluded.started_at, finished_at = excluded.finished_at, "
+        "status = excluded.status, list_pages = excluded.list_pages, "
+        "stop_reason = excluded.stop_reason, entries_seen = excluded.entries_seen, "
+        "processed = excluded.processed, counts_json = excluded.counts_json, "
+        "error_category = excluded.error_category, "
+        "error_summary = excluded.error_summary, duration_ms = excluded.duration_ms",
+        (
+            run_id,
+            source_name,
+            started_at,
+            finished_at,
+            status,
+            int(list_pages),
+            stop_reason,
+            int(entries_seen),
+            int(processed),
+            json.dumps(counts, ensure_ascii=False, sort_keys=True),
+            error_category,
+            error_summary,
+            int(duration_ms),
+        ),
+    )
+    conn.commit()
+
+
+def _finish_source_state(
+    conn: sqlite3.Connection,
+    source_name: str,
+    *,
+    failed: bool,
+    error_category: str | None,
+    retry_after: float | None,
+    base: float,
+    cap: float,
+    min_interval: float,
+    now_dt: dt.datetime,
+    previous_failures: int,
+) -> None:
+    now_s = analysis_contract.format_utc(now_dt)
+    if not failed:
+        next_at = (
+            analysis_contract.format_utc(now_dt + dt.timedelta(seconds=min_interval))
+            if min_interval > 0
+            else None
+        )
+        conn.execute(
+            "UPDATE crawl_source_state SET last_success_at = ?, consecutive_failures = 0, "
+            "next_earliest_at = ?, last_error_category = NULL, updated_at = ? "
+            "WHERE source = ?",
+            (now_s, next_at, now_s, source_name),
+        )
+        conn.commit()
+        return
+    failures = max(0, previous_failures) + 1
+    category = error_category or "internal"
+    if category == "config":
+        delay = cap
+    else:
+        delay = analysis_contract.backoff_delay(
+            failures, base, cap, random.Random(), 0.2
+        )
+        if retry_after is not None:
+            delay = min(cap, max(delay, retry_after))
+        if min_interval > 0:
+            delay = max(delay, min_interval)
+    next_at = analysis_contract.format_utc(now_dt + dt.timedelta(seconds=delay))
+    conn.execute(
+        "UPDATE crawl_source_state SET consecutive_failures = ?, next_earliest_at = ?, "
+        "last_error_category = ?, updated_at = ? WHERE source = ?",
+        (failures, next_at, category, now_s, source_name),
+    )
+    conn.commit()
+
+
 def run_source(
     raw_source: dict,
     common: dict,
@@ -4328,6 +5130,8 @@ def run_source(
     cutoff: dt.datetime,
     force: bool,
     limit_per_source: int,
+    run_id: str | None = None,
+    namespace: str | None = None,
 ) -> tuple[str, dict[str, int]]:
     source = {**common, **raw_source}
     # 站名缺失时用 <未命名> 兜底，避免 KeyError 在 try 之外抛出、导致整个抓取轮次中断。
@@ -4343,9 +5147,64 @@ def run_source(
         "list_empty": 0,
     }
     conn = None
+    started_dt = analysis_contract.utc_now()
+    started_at = analysis_contract.format_utc(started_dt)
+    list_pages = 0
+    stop_reason = ""
+    entries_seen = 0
+    processed = 0
+    error_category: str | None = None
+    error_summary = ""
+    source_status = "ok"
+    retry_after: float | None = None
+    skipped_backoff = False
+    last_entry_category: str | None = None
+    previous_failures = 0
+    backoff_base, backoff_max, min_interval, lease_seconds = _source_retry_settings(source)
+    event_namespace = namespace or analysis_contract.get_namespace()
     try:
         conn = sqlite3.connect(db_path, timeout=DB_BUSY_TIMEOUT_MS / 1000)
         conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS}")
+        # 退避检查与占位必须在同一个短写事务里，保证 scheduler/API 跨进程
+        # 不会同时读到 next_earliest_at 为空而并发请求同一来源。
+        with write_transaction(conn):
+            state_row = conn.execute(
+                "SELECT consecutive_failures, next_earliest_at FROM crawl_source_state "
+                "WHERE source = ?",
+                (source_name,),
+            ).fetchone()
+            if state_row is not None:
+                previous_failures = int(state_row[0] or 0)
+            next_earliest = (
+                str(state_row[1] or "").strip() if state_row is not None else ""
+            )
+            if _is_future_utc(next_earliest, started_dt):
+                source_status = "skipped_backoff"
+                skipped_backoff = True
+                error_summary = f"backoff_until={next_earliest}"
+            else:
+                # Reserve the source while this attempt is in flight using the
+                # existing next_earliest_at column, so another process skips it
+                # even when min_interval_seconds is 0. Success clears the lease
+                # (or sets the configured minimum interval); failure writes the
+                # exponential backoff below.
+                attempt_next = analysis_contract.format_utc(
+                    started_dt
+                    + dt.timedelta(seconds=max(min_interval, lease_seconds))
+                )
+                conn.execute(
+                    "INSERT INTO crawl_source_state ("
+                    "source, last_attempt_at, consecutive_failures, next_earliest_at, updated_at"
+                    ") VALUES (?, ?, 0, ?, ?) "
+                    "ON CONFLICT(source) DO UPDATE SET "
+                    "last_attempt_at = excluded.last_attempt_at, "
+                    "next_earliest_at = excluded.next_earliest_at, "
+                    "updated_at = excluded.updated_at",
+                    (source_name, started_at, attempt_next, started_at),
+                )
+        if skipped_backoff:
+            counts["skipped_backoff"] = 1
+            return source_name, counts
         known_urls: set[str] | None = None
         pagination = _pagination_settings(source)
         api_settings = source.get("api")
@@ -4375,6 +5234,9 @@ def run_source(
             source, cutoff=cutoff, known_urls=known_urls
         )
         entries = collected["items"]
+        list_pages = int(collected.get("pages") or 0)
+        stop_reason = str(collected.get("stop_reason") or "")
+        entries_seen = len(entries)
         LOG.info(
             "[%s] 列表抓取 %d 页（停止原因：%s），解析 %d 条",
             source_name,
@@ -4387,9 +5249,28 @@ def run_source(
             # list_empty，整轮会误判成功并提交一次无意义的分析作业。
             if collected["stop_reason"] == "fetch_failed":
                 counts["error"] += 1
+                detail = collected.get("stop_detail")
+                if not isinstance(detail, dict):
+                    detail = {}
+                error_category = str(detail.get("error_category") or "network")
+                raw_retry = detail.get("retry_after")
+                retry_after = (
+                    float(raw_retry)
+                    if isinstance(raw_retry, (int, float))
+                    else None
+                )
+                error_summary = str(detail.get("error_summary") or "列表页抓取失败")
+                source_status = "failed"
                 LOG.error("[%s] 列表页抓取失败，本轮视为站点失败。", source_name)
             else:
                 counts["list_empty"] = 1
+                if collected["stop_reason"] not in ("cutoff",):
+                    error_category = "parse_empty"
+                    source_status = "failed"
+                    error_summary = (
+                        "列表页没有解析到任何条目"
+                        f"（stop_reason={collected['stop_reason'] or 'unknown'}）"
+                    )
                 if collected["stop_reason"] == "cutoff":
                     LOG.info("[%s] 抓取窗口内没有新条目。", source_name)
                 else:
@@ -4401,21 +5282,33 @@ def run_source(
             entries.sort(key=lambda item: item.get("parsed") or now, reverse=True)
             # limit_per_source 只统计“实际处理”的条目；已入库被跳过的条目
             # 不占用名额，否则增量运行会一直卡在同一批 skip 上无法前进。
-            processed = 0
             delay = float(source.get("delay", 0))
             for entry in entries:
                 if limit_per_source and processed >= limit_per_source:
                     break
                 try:
                     status = process_entry(
-                        conn, source, entry, cutoff, force, delay
+                        conn,
+                        source,
+                        entry,
+                        cutoff,
+                        force,
+                        delay,
+                        run_id=run_id,
+                        namespace=event_namespace,
                     )
                 except Exception as exc:
-                    LOG.exception(
+                    safe_url = analysis_contract.sanitize_url_for_log(
+                        entry.get("url", ""), limit=200
+                    )
+                    safe_error = analysis_contract.sanitize_error_summary(
+                        f"{type(exc).__name__}: {exc}", limit=500
+                    )
+                    LOG.error(
                         "[%s] 文章处理失败 %s: %s",
                         source_name,
-                        entry.get("url"),
-                        exc,
+                        safe_url,
+                        safe_error,
                     )
                     try:
                         save_article(
@@ -4424,14 +5317,38 @@ def run_source(
                             entry.get("url", ""),
                             list_title=entry.get("title", ""),
                             status="error",
-                            error=str(exc)[:500],
+                            error=safe_error,
+                            run_id=run_id,
+                            namespace=event_namespace,
                         )
                     except Exception:
                         LOG.exception("[%s] 保存错误记录失败", source_name)
+                    last_entry_category, _ = classify_source_error(exc)
                     status = "error"
                 counts[status] = counts.get(status, 0) + 1
                 if status != "skip":
                     processed += 1
+            if counts["error"] > 0:
+                error_category = last_entry_category or error_category or "internal"
+                effective = sum(
+                    counts.get(key, 0)
+                    for key in ("ok", "old", "skip", "duplicate", "no_content", "unknown_date")
+                )
+                source_status = "partial" if effective > 0 else "failed"
+            if stop_reason == "fetch_failed":
+                detail = collected.get("stop_detail")
+                if not isinstance(detail, dict):
+                    detail = {}
+                error_category = str(detail.get("error_category") or "network")
+                raw_retry = detail.get("retry_after")
+                retry_after = (
+                    float(raw_retry)
+                    if isinstance(raw_retry, (int, float))
+                    else None
+                )
+                error_summary = str(detail.get("error_summary") or "列表页抓取失败")
+                if source_status == "ok":
+                    source_status = "partial"
             LOG.info(
                 "[%s] 完成：新增/更新 %d，跳过 %d，过期 %d，重复 %d，无正文 %d，"
                 "未知日期 %d，错误 %d",
@@ -4446,9 +5363,54 @@ def run_source(
             )
     except Exception as exc:
         counts["error"] += 1
-        LOG.exception("[%s] 站点处理失败：%s", source_name, exc)
+        category, retry_after = classify_source_error(exc)
+        error_category = error_category or category
+        source_status = "timeout" if error_category == "timeout" else "failed"
+        error_summary = analysis_contract.sanitize_error_summary(
+            f"{type(exc).__name__}: {exc}"
+        )
+        LOG.error("[%s] 站点处理失败：%s", source_name, error_summary)
     finally:
+        finished_dt = analysis_contract.utc_now()
+        finished_at = analysis_contract.format_utc(finished_dt)
+        duration_ms = max(0, int((finished_dt - started_dt).total_seconds() * 1000))
         if conn is not None:
+            try:
+                if not skipped_backoff:
+                    _finish_source_state(
+                        conn,
+                        source_name,
+                        failed=source_status != "ok",
+                        error_category=error_category,
+                        retry_after=retry_after,
+                        base=backoff_base,
+                        cap=backoff_max,
+                        min_interval=min_interval,
+                        now_dt=finished_dt,
+                        previous_failures=previous_failures,
+                    )
+                _record_run_source(
+                    conn,
+                    run_id,
+                    source_name,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    status=source_status,
+                    list_pages=list_pages,
+                    stop_reason=stop_reason,
+                    entries_seen=entries_seen,
+                    processed=processed,
+                    counts=counts,
+                    error_category=error_category,
+                    error_summary=analysis_contract.sanitize_error_summary(error_summary),
+                    duration_ms=duration_ms,
+                )
+            except Exception:
+                LOG.exception("[%s] 写入运行账本/来源状态失败", source_name)
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             conn.close()
         # 站点处理结束就释放该线程的浏览器，避免 worker 池长期占着 Chromium。
         close_thread_browser()
@@ -4474,6 +5436,188 @@ def run_exit_code(total: dict[str, int]) -> int:
     return 1 if effective == 0 and failed > 0 else 0
 
 
+_CRAWL_RUN_TRIGGERS = {"schedule", "catch_up", "manual", "api_job", "test"}
+_ERROR_CATEGORY_PRIORITY = (
+    "rate_limit",
+    "auth",
+    "db_busy",
+    "network",
+    "timeout",
+    "render",
+    "parse_empty",
+    "config",
+    "internal",
+)
+
+
+def create_crawl_run(
+    conn: sqlite3.Connection,
+    run_id: str,
+    *,
+    namespace: str,
+    trigger: str,
+    schedule_key: str | None = None,
+    trigger_ref: str | None = None,
+    missed_slots: list[str] | None = None,
+    started_at: str | None = None,
+    days: int | None = None,
+    since: str | None = None,
+    cutoff_at: str | None = None,
+    force: bool = False,
+    workers: int | None = None,
+    limit_per_source: int | None = None,
+    planned_sources: int = 0,
+) -> None:
+    """Insert (or resume) a crawl_runs ledger row in a short write transaction."""
+    now = analysis_contract.format_utc()
+    started = started_at or now
+    if trigger not in _CRAWL_RUN_TRIGGERS:
+        raise ValueError(f"非法 trigger: {trigger!r}")
+    missed_json = (
+        json.dumps(missed_slots, ensure_ascii=False) if missed_slots is not None else None
+    )
+    with write_transaction(conn):
+        existing = conn.execute(
+            "SELECT run_id, started_at, missed_slots_json FROM crawl_runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if existing is not None:
+            conn.execute(
+                "UPDATE crawl_runs SET status = 'running', "
+                "started_at = COALESCE(started_at, ?), days = ?, since = ?, "
+                "cutoff_at = ?, force = ?, workers = ?, limit_per_source = ?, "
+                "planned_sources = ?, missed_slots_json = COALESCE(?, missed_slots_json), "
+                "updated_at = ? WHERE run_id = ?",
+                (
+                    started,
+                    days,
+                    since,
+                    cutoff_at,
+                    int(bool(force)),
+                    workers,
+                    limit_per_source,
+                    planned_sources,
+                    missed_json,
+                    now,
+                    run_id,
+                ),
+            )
+            return
+        conn.execute(
+            "INSERT INTO crawl_runs ("
+            "run_id, namespace, schedule_key, trigger, trigger_ref, started_at, "
+            "status, days, since, cutoff_at, force, workers, limit_per_source, "
+            "planned_sources, counts_json, error_category, missed_slots_json, "
+            "created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, '{}', "
+            "'none', ?, ?, ?)",
+            (
+                run_id,
+                namespace,
+                schedule_key,
+                trigger,
+                trigger_ref,
+                started,
+                days,
+                since,
+                cutoff_at,
+                int(bool(force)),
+                workers,
+                limit_per_source,
+                planned_sources,
+                missed_json,
+                now,
+                now,
+            ),
+        )
+
+
+def finalize_crawl_run(
+    conn: sqlite3.Connection,
+    run_id: str,
+    *,
+    total: dict[str, int],
+    exit_code: int,
+    status: str | None = None,
+    error_category: str | None = None,
+    error_summary: str | None = None,
+) -> str:
+    """Finalize a crawl_runs row from per-source ledger rows and totals."""
+    now = analysis_contract.format_utc()
+    source_rows = conn.execute(
+        "SELECT status, error_category, COUNT(*) AS n FROM crawl_run_sources "
+        "WHERE run_id = ? GROUP BY status, error_category",
+        (run_id,),
+    ).fetchall()
+    planned_row = conn.execute(
+        "SELECT planned_sources FROM crawl_runs WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    planned = int(planned_row[0] or 0) if planned_row is not None else 0
+    seen = 0
+    source_ok = 0
+    source_failed = 0
+    source_skipped = 0
+    categories: list[str] = []
+    for row in source_rows:
+        count = int(row[2] or 0)
+        seen += count
+        source_status = str(row[0] or "")
+        if source_status == "ok":
+            source_ok += count
+        elif source_status == "skipped_backoff":
+            source_skipped += count
+        else:
+            source_failed += count
+        category = str(row[1] or "").strip()
+        if category:
+            categories.append(category)
+    if planned > seen:
+        source_failed += planned - seen
+    if status is None:
+        if planned > 0 and source_skipped == planned and source_failed == 0:
+            status = "skipped"
+        elif exit_code != 0:
+            status = "failed" if source_ok == 0 else "partial"
+        elif source_failed > 0:
+            status = "partial"
+        else:
+            status = "succeeded"
+    if error_category is None:
+        if not categories:
+            error_category = "none"
+        else:
+            error_category = next(
+                (item for item in _ERROR_CATEGORY_PRIORITY if item in categories),
+                categories[0],
+            )
+    summary = error_summary
+    if summary is None:
+        summary = analysis_contract.sanitize_error_summary(
+            f"sources ok={source_ok} failed={source_failed} skipped={source_skipped}; "
+            f"category={error_category}"
+        )
+    conn.execute(
+        "UPDATE crawl_runs SET finished_at = ?, status = ?, exit_code = ?, "
+        "source_ok = ?, source_failed = ?, source_skipped = ?, counts_json = ?, "
+        "error_category = ?, error_summary = ?, updated_at = ? WHERE run_id = ?",
+        (
+            now,
+            status,
+            int(exit_code),
+            source_ok,
+            source_failed,
+            source_skipped,
+            json.dumps(total, ensure_ascii=False, sort_keys=True),
+            error_category,
+            analysis_contract.sanitize_error_summary(summary) if summary else summary,
+            now,
+            run_id,
+        ),
+    )
+    conn.commit()
+    return status
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     config_path = resolve_config_path(args.config)
     config = load_config(config_path)
@@ -4487,7 +5631,6 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     db_path = args.db
     conn = init_db(db_path)
-    conn.close()
 
     if args.since:
         cutoff = dt.datetime.strptime(args.since, "%Y-%m-%d").replace(
@@ -4500,50 +5643,115 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     workers = args.workers or int(config.get("workers", 16))
     workers = max(1, min(workers, len(sources)))
+    run_id = str(getattr(args, "run_id", "") or "").strip() or analysis_contract.new_id()
+    trigger = str(getattr(args, "trigger", "") or "manual").strip()
+    if trigger not in _CRAWL_RUN_TRIGGERS:
+        LOG.warning("未知 trigger %r，按 manual 记录", trigger)
+        trigger = "manual"
+    schedule_key = str(getattr(args, "schedule_key", "") or "").strip() or None
+    trigger_ref = str(getattr(args, "trigger_ref", "") or "").strip() or None
+    missed_slots = getattr(args, "missed_slots", None)
+    namespace = analysis_contract.get_namespace()
+    create_crawl_run(
+        conn,
+        run_id,
+        namespace=namespace,
+        trigger=trigger,
+        schedule_key=schedule_key,
+        trigger_ref=trigger_ref,
+        missed_slots=missed_slots,
+        days=args.days or config.get("days", 3),
+        since=args.since or None,
+        cutoff_at=analysis_contract.format_utc(cutoff.astimezone(dt.timezone.utc)),
+        force=bool(args.force),
+        workers=workers,
+        limit_per_source=args.limit_per_source,
+        planned_sources=len(sources),
+    )
     print(
         f"开始抓取 {len(sources)} 个站点（最近 {args.days or config.get('days', 3)} 天）"
     )
 
     total: dict[str, int] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [
-            pool.submit(
-                run_source,
-                raw_source,
-                config,
-                db_path,
-                cutoff,
-                args.force,
-                args.limit_per_source,
-            )
-            for raw_source in sources
-        ]
-        for future in concurrent.futures.as_completed(futures):
-            try:
-                name, counts = future.result()
-            except Exception as exc:
-                # 单个站点任务抛出未捕获异常时隔离，不影响其余站点继续汇总；
-                # 但必须计入 error，否则全部站点都在线程边界失败时会被误判成功。
-                LOG.exception("站点任务异常：%s", exc)
-                total["error"] = total.get("error", 0) + 1
-                continue
-            for key, value in counts.items():
-                total[key] = total.get(key, 0) + value
-            print(f"[{name}] " + ", ".join(f"{k}={v}" for k, v in counts.items()))
-
-    print("\n汇总：" + ", ".join(f"{k}={v}" for k, v in sorted(total.items())))
     try:
-        pruned = article_archive.prune_expired_archives(db_path)
-        if pruned["moved"] or pruned["failed"] or pruned["missing"]:
-            print(f"归档保留期清理：{pruned}")
-    except Exception:
-        LOG.exception("归档保留期清理失败（不影响本轮抓取结果）")
-    print("最新结果可查询 SQLite：")
-    print(
-        "SELECT source, title, publish_time, url FROM articles "
-        "WHERE status='ok' ORDER BY publish_time DESC;"
-    )
-    return run_exit_code(total)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(
+                    run_source,
+                    raw_source,
+                    config,
+                    db_path,
+                    cutoff,
+                    args.force,
+                    args.limit_per_source,
+                    run_id,
+                    namespace,
+                )
+                for raw_source in sources
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                try:
+                    name, counts = future.result()
+                except Exception as exc:
+                    # 单个站点任务抛出未捕获异常时隔离，不影响其余站点继续汇总；
+                    # 但必须计入 error，否则全部站点都在线程边界失败时会被误判成功。
+                    LOG.error(
+                        "站点任务异常：%s",
+                        analysis_contract.sanitize_log_text(exc),
+                    )
+                    total["error"] = total.get("error", 0) + 1
+                    continue
+                for key, value in counts.items():
+                    total[key] = total.get(key, 0) + value
+                print(f"[{name}] " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+
+        print("\n汇总：" + ", ".join(f"{k}={v}" for k, v in sorted(total.items())))
+        code = run_exit_code(total)
+        finalize_crawl_run(conn, run_id, total=total, exit_code=code)
+        try:
+            pruned = article_archive.prune_expired_archives(db_path)
+            if pruned["moved"] or pruned["failed"] or pruned["missing"]:
+                print(f"归档保留期清理：{pruned}")
+        except Exception:
+            LOG.exception("归档保留期清理失败（不影响本轮抓取结果）")
+        print("最新结果可查询 SQLite：")
+        print(
+            "SELECT source, title, publish_time, url FROM articles "
+            "WHERE status='ok' ORDER BY publish_time DESC;"
+        )
+        return code
+    except KeyboardInterrupt:
+        try:
+            finalize_crawl_run(
+                conn,
+                run_id,
+                total=total,
+                exit_code=130,
+                status="aborted",
+                error_category="interrupted",
+                error_summary="crawl interrupted",
+            )
+        except Exception:
+            LOG.exception("记录中断运行失败")
+        raise
+    except BaseException as exc:
+        try:
+            finalize_crawl_run(
+                conn,
+                run_id,
+                total=total,
+                exit_code=1,
+                status="failed",
+                error_category="internal",
+                error_summary=analysis_contract.sanitize_error_summary(
+                    f"{type(exc).__name__}: {exc}"
+                ),
+            )
+        except Exception:
+            LOG.exception("记录失败运行失败")
+        raise
+    finally:
+        conn.close()
 
 
 def cmd_test(args: argparse.Namespace) -> None:
@@ -4579,16 +5787,158 @@ def cmd_test(args: argparse.Namespace) -> None:
                     title = entry["title"]
                     url = entry["url"]
                     suffix = f" [{status_show}]" if status_show else ""
-                    print(f"{date_show:<20} {title[:50]:<52}{suffix} {url}")
+                    safe_display_url = analysis_contract.sanitize_url_for_log(url)
+                    print(f"{date_show:<20} {title[:50]:<52}{suffix} {safe_display_url}")
                 print(
                     f"共解析到 {len(entries)} 条（{collected['pages']} 页，"
                     f"停止原因：{collected['stop_reason']}）"
                 )
             except Exception as exc:
-                LOG.exception("测试站点失败：%s", exc)
+                LOG.error(
+                    "测试站点失败：%s",
+                    analysis_contract.sanitize_log_text(exc),
+                )
     finally:
         # 列表页可能需要浏览器渲染，这里同样要回收主线程的 Chromium。
         close_thread_browser()
+
+
+def cmd_drain_outbox(args: argparse.Namespace) -> int:
+    """Drain article_outbox; also list/replay dead events (WP2)."""
+    list_dead = bool(getattr(args, "list_dead", False))
+    replay_dead = bool(getattr(args, "replay_dead", False))
+    event_ids = list(getattr(args, "event_id", None) or [])
+    all_dead = bool(getattr(args, "all_dead", False))
+    requeue_only = bool(getattr(args, "requeue_only", False))
+    limit = int(getattr(args, "limit", 50) or 50)
+    if list_dead and replay_dead:
+        print("drain-outbox 参数错误: --list-dead 与 --replay-dead 不能同时使用", file=sys.stderr)
+        return 2
+    if list_dead:
+        if not 1 <= limit <= 1000:
+            print("drain-outbox 参数错误: --limit 必须在 1-1000 之间", file=sys.stderr)
+            return 2
+        try:
+            rows = list_dead_events(args.db, event_ids=event_ids or None, limit=limit)
+        except (ValueError, sqlite3.Error) as exc:
+            print(f"drain-outbox 读取 dead 失败: {exc}", file=sys.stderr)
+            return 2
+        print(
+            json.dumps(
+                {"dead": rows, "count": len(rows), "limit": limit},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return 0
+    if replay_dead:
+        if not event_ids and not all_dead:
+            print(
+                "drain-outbox 参数错误: --replay-dead 需要至少一个 --event-id 或显式 --all-dead",
+                file=sys.stderr,
+            )
+            return 2
+        if not 1 <= limit <= 1000:
+            print("drain-outbox 参数错误: --limit 必须在 1-1000 之间", file=sys.stderr)
+            return 2
+        if not bool(args.dry_run) and not Path(args.db).is_file():
+            print(f"drain-outbox replay 失败: 数据库不存在: {args.db}", file=sys.stderr)
+            return 2
+        try:
+            if bool(args.dry_run):
+                plan = plan_replay_dead(
+                    args.db,
+                    event_ids=event_ids or None,
+                    all_dead=all_dead,
+                    limit=limit,
+                )
+                print(json.dumps(plan, ensure_ascii=False, sort_keys=True))
+                return 0
+            result = replay_dead_events(
+                args.db,
+                event_ids=event_ids or None,
+                all_dead=all_dead,
+                dry_run=False,
+                limit=limit,
+            )
+        except (ValueError, sqlite3.Error) as exc:
+            print(f"drain-outbox replay 失败: {exc}", file=sys.stderr)
+            return 2
+        if requeue_only or not result.get("requeued"):
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 0
+        conn = init_db(args.db)
+        conn.close()
+        try:
+            config = DrainConfig.from_env(
+                insight_url=args.insight_url,
+                batch_size=args.batch_size,
+                lease_seconds=args.lease_seconds,
+                backoff_base=args.backoff_base,
+                backoff_max=args.backoff_max,
+                max_attempts=args.max_attempts,
+                timeout=args.timeout,
+                total_timeout=getattr(args, "total_timeout", None),
+                jitter_ratio=args.jitter_ratio,
+                lock_file=args.lock_file,
+                ingest_path=args.ingest_path,
+                max_batch_bytes=getattr(args, "max_batch_bytes", None),
+                max_event_bytes=getattr(args, "max_event_bytes", None),
+                event_schema=getattr(args, "event_schema", None),
+                capabilities_path=getattr(args, "capabilities_path", None),
+                schema_negotiation_ttl=getattr(args, "schema_negotiation_ttl", None),
+            )
+            summary = drain_outbox(
+                args.db,
+                config,
+                dry_run=False,
+                max_batches=int(args.max_batches),
+            )
+        except ValueError as exc:
+            print(f"drain-outbox 配置错误: {exc}", file=sys.stderr)
+            return 2
+        # 默认随后执行的是普通 drain（会发送所有到期 pending，不只重放目标）；
+        # 仅 requeue 不发送请使用 --requeue-only。
+        output = {**result, "drain_scope": "all_due_pending", "drain": summary}
+        print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+        return 1 if summary.get("errors") else 0
+    conn = init_db(args.db)
+    conn.close()
+    try:
+        config = DrainConfig.from_env(
+            insight_url=args.insight_url,
+            batch_size=args.batch_size,
+            lease_seconds=args.lease_seconds,
+            backoff_base=args.backoff_base,
+            backoff_max=args.backoff_max,
+            max_attempts=args.max_attempts,
+            timeout=args.timeout,
+            total_timeout=getattr(args, "total_timeout", None),
+            jitter_ratio=args.jitter_ratio,
+            lock_file=args.lock_file,
+            ingest_path=args.ingest_path,
+            max_batch_bytes=getattr(args, "max_batch_bytes", None),
+            max_event_bytes=getattr(args, "max_event_bytes", None),
+            event_schema=getattr(args, "event_schema", None),
+            capabilities_path=getattr(args, "capabilities_path", None),
+            schema_negotiation_ttl=getattr(args, "schema_negotiation_ttl", None),
+        )
+        summary = drain_outbox(
+            args.db,
+            config,
+            dry_run=bool(args.dry_run),
+            max_batches=int(args.max_batches),
+        )
+    except ValueError as exc:
+        print(f"drain-outbox 配置错误: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
+    return 1 if summary.get("errors") else 0
+
+
+def cmd_reconcile_outbox(args: argparse.Namespace) -> int:
+    """Read-only outbox reconciliation / dry-run repair plan (no writes)."""
+    return reconcile_outbox.run_namespace(args)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -4612,6 +5962,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="每个站点最多处理多少条（0 为不限制）",
     )
     run_parser.add_argument("--force", action="store_true", help="强制重新抓取")
+    run_parser.add_argument("--run-id", default="", help=argparse.SUPPRESS)
+    run_parser.add_argument("--trigger", default="manual", help=argparse.SUPPRESS)
+    run_parser.add_argument("--schedule-key", default="", help=argparse.SUPPRESS)
+    run_parser.add_argument("--trigger-ref", default="", help=argparse.SUPPRESS)
     run_parser.set_defaults(func=cmd_run)
 
     test_parser = subparsers.add_parser("test", help="只测试列表页解析，不抓正文")
@@ -4619,6 +5973,47 @@ def build_parser() -> argparse.ArgumentParser:
     test_parser.add_argument("--name", default="", help="只测试指定站点")
     test_parser.add_argument("--limit", type=int, default=10)
     test_parser.set_defaults(func=cmd_test)
+
+    drain_parser = subparsers.add_parser(
+        "drain-outbox", help="把 article_outbox 事件投递到 insight 幂等 ingest 端点"
+    )
+    drain_parser.add_argument("--db", default=DEFAULT_DB_FILE)
+    drain_parser.add_argument("--insight-url", default=None)
+    drain_parser.add_argument("--batch-size", type=int, default=None)
+    drain_parser.add_argument("--lease-seconds", type=int, default=None)
+    drain_parser.add_argument("--backoff-base", type=float, default=None)
+    drain_parser.add_argument("--backoff-max", type=float, default=None)
+    drain_parser.add_argument("--max-attempts", type=int, default=None)
+    drain_parser.add_argument("--timeout", type=float, default=None)
+    drain_parser.add_argument("--total-timeout", type=float, default=None)
+    drain_parser.add_argument("--jitter-ratio", type=float, default=None)
+    drain_parser.add_argument("--lock-file", default=None)
+    drain_parser.add_argument("--ingest-path", default=None)
+    drain_parser.add_argument("--dry-run", action="store_true")
+    drain_parser.add_argument("--max-batches", type=int, default=1)
+    drain_parser.add_argument("--max-batch-bytes", type=int, default=None)
+    drain_parser.add_argument("--max-event-bytes", type=int, default=None)
+    drain_parser.add_argument("--event-schema", default=None, choices=("auto", "v1", "v2"))
+    drain_parser.add_argument("--capabilities-path", default=None)
+    drain_parser.add_argument("--schema-negotiation-ttl", type=int, default=None)
+    drain_parser.add_argument("--list-dead", action="store_true")
+    drain_parser.add_argument("--replay-dead", action="store_true")
+    drain_parser.add_argument("--event-id", action="append", default=[])
+    drain_parser.add_argument("--all-dead", action="store_true")
+    drain_parser.add_argument(
+        "--requeue-only",
+        action="store_true",
+        help="replay-dead 只 requeue 不发送；不带时随后执行的是普通 drain（含其它到期 pending）",
+    )
+    drain_parser.add_argument("--limit", type=int, default=50)
+    drain_parser.set_defaults(func=cmd_drain_outbox)
+
+    reconcile_parser = subparsers.add_parser(
+        "reconcile-outbox",
+        help="只读汇总 outbox 对账并生成脱敏 dry-run 修复计划",
+    )
+    reconcile_outbox.add_cli_arguments(reconcile_parser)
+    reconcile_parser.set_defaults(func=cmd_reconcile_outbox)
 
     return parser
 

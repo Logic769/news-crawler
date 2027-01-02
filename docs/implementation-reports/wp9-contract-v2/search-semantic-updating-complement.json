@@ -1,0 +1,116 @@
+{
+  "code": 0,
+  "msg": "ok",
+  "data": {
+    "query": "企业补贴申报",
+    "mode": "semantic",
+    "matched_tags": [],
+    "terms": [
+      "企业补贴申报"
+    ],
+    "sort": "relevance",
+    "total": 2,
+    "count": 2,
+    "truncated": false,
+    "undated_excluded": 0,
+    "total_scope": "exact",
+    "has_more": false,
+    "semantic_status": "ok",
+    "fallback_reason": "",
+    "fallback_message": "",
+    "semantic_candidates_truncated": false,
+    "embedding_coverage": {
+      "model": "BAAI/bge-small-zh-v1.5",
+      "total": 3,
+      "covered": 2,
+      "missing": 1,
+      "coverage": 0.666667,
+      "retryable": 1,
+      "index_state": "updating",
+      "runtime_available": true
+    },
+    "semantic": {
+      "embedding_model": "BAAI/bge-small-zh-v1.5",
+      "reranked": false,
+      "rerank_model": null,
+      "candidates": 2,
+      "candidates_truncated": false,
+      "keyword_truncated": false,
+      "keyword_complement_candidates": 1,
+      "keyword_complement_truncated": false
+    },
+    "groups": [
+      {
+        "category": "funding_subsidy",
+        "count": 1,
+        "items": [
+          {
+            "article_id": "demo-art-0003",
+            "source": "demo_source_a",
+            "url": "https://example.com/articles/demo-art-0001.html",
+            "title": "企业补贴申报指引（示例）",
+            "published_at": "2026-11-13 09:00:00",
+            "published_at_utc": "2026-11-13 01:00:00",
+            "content_length": 1200,
+            "category": "funding_subsidy",
+            "category_confidence": 0.91,
+            "industry": "new_materials",
+            "industry_confidence": 0.8,
+            "tags": [],
+            "relevance": {
+              "score": 0.95,
+              "tag_confidence": 0.8,
+              "title_hits": 2,
+              "body_hits": 5,
+              "matched_tags": [],
+              "matched_terms": [
+                "企业补贴申报"
+              ],
+              "semantic_score": 0.88
+            },
+            "value_score": 0.91,
+            "value_band": "high",
+            "retrieval": "semantic"
+          }
+        ]
+      },
+      {
+        "category": "other",
+        "count": 1,
+        "items": [
+          {
+            "article_id": "demo-art-0002",
+            "source": "demo_source_b",
+            "url": "https://example.com/articles/demo-art-0002.html",
+            "title": "中小企业数字化转型申报指南（示例）",
+            "published_at": "2026-11-12 08:00:00",
+            "published_at_utc": "2026-11-12 00:00:00",
+            "content_length": 800,
+            "category": "other",
+            "category_confidence": 0.72,
+            "industry": null,
+            "industry_confidence": null,
+            "tags": [],
+            "relevance": {
+              "score": 0.55,
+              "tag_confidence": 0.4,
+              "title_hits": 1,
+              "body_hits": 2,
+              "matched_tags": [],
+              "matched_terms": [
+                "企业补贴申报"
+              ],
+              "semantic_score": null
+            },
+            "value_score": 0.72,
+            "value_band": "medium",
+            "retrieval": "keyword_complement"
+          }
+        ]
+      }
+    ]
+  },
+  "meta": {
+    "search_history_id": null
+  }
+}

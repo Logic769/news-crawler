@@ -2,3 +2,8 @@
 *.sh text eol=lf
 *.ps1 text eol=crlf
 *.bat text eol=crlf
+# Frozen cross-repo contracts must keep exact LF bytes (hash manifests)
+docs/implementation-reports/wp9-contract/** -text
+docs/implementation-reports/wp9-contract-v2/** -text
+docs/implementation-reports/fast-release-contracts/** -text
+docker/constraints.txt -text

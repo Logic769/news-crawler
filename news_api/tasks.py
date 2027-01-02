@@ -8,9 +8,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import analysis_contract
 import article_archive
 import news_crawler
 import url_extract
+from file_lock import FileLock
 from gne import GeneralNewsExtractor
 from news_api.db import load_timezones
 from news_api.netguard import ensure_url_allowed
@@ -23,9 +25,15 @@ API_CRAWL_MAX_DAYS = 3650
 
 
 
-def execute_job(job_type: str, payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
+def execute_job(
+    job_type: str,
+    payload: dict[str, Any],
+    settings: Settings,
+    *,
+    job_id: str | None = None,
+) -> dict[str, Any]:
     if job_type == "crawl":
-        return execute_crawl(payload, settings)
+        return execute_crawl(payload, settings, job_id=job_id)
     if job_type == "extract":
         return execute_extract(payload, settings)
     raise ValueError(f"未知任务类型: {job_type}")
@@ -76,7 +84,11 @@ def _init_db(settings: Settings) -> None:
     conn.close()
 
 
-def execute_crawl(payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
+def execute_crawl(
+    payload: dict[str, Any], settings: Settings, *, job_id: str | None = None
+) -> dict[str, Any]:
+    lock: FileLock | None = None
+    acquired = False
     try:
         config_path = news_crawler.resolve_config_path(settings.config_path)
         config = news_crawler.load_config(config_path)
@@ -90,7 +102,6 @@ def execute_crawl(payload: dict[str, Any], settings: Settings) -> dict[str, Any]
         if not sources:
             raise ValueError(f"{config_path} 里没有配置任何站点")
 
-        _init_db(settings)
         tz_name = str(config.get("timezone") or settings.timezone)
         tz = news_crawler.get_timezone(tz_name)
         since = payload.get("since")
@@ -109,43 +120,169 @@ def execute_crawl(payload: dict[str, Any], settings: Settings) -> dict[str, Any]
         limit_per_source = int(payload.get("limit_per_source") or 0)
         force = bool(payload.get("force"))
 
+        Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
+        lock_path = settings.crawl_lock_file or str(
+            Path(settings.db_path).resolve().parent / ".crawl.lock"
+        )
+        lock = FileLock(
+            Path(lock_path),
+            metadata={
+                "component": "api_crawl",
+                "trigger": "api_job",
+                "trigger_ref": job_id or "",
+            },
+        )
+        acquired = lock.acquire()
+        if not acquired:
+            run_id = analysis_contract.new_id()
+            ledger_conn = news_crawler.init_db(settings.db_path)
+            try:
+                news_crawler.create_crawl_run(
+                    ledger_conn,
+                    run_id,
+                    namespace=analysis_contract.get_namespace(),
+                    trigger="api_job",
+                    trigger_ref=job_id,
+                    cutoff_at=analysis_contract.format_utc(
+                        cutoff.astimezone(dt.timezone.utc)
+                    ),
+                    force=force,
+                    workers=workers,
+                    limit_per_source=limit_per_source,
+                    planned_sources=len(sources),
+                )
+                news_crawler.finalize_crawl_run(
+                    ledger_conn,
+                    run_id,
+                    total={},
+                    exit_code=1,
+                    status="skipped",
+                    error_category="locked",
+                    error_summary="crawl lock held by another process",
+                )
+            finally:
+                ledger_conn.close()
+            LOG.warning("crawl 锁被占用，API crawl 作业 %s 跳过并发抓取", job_id or run_id)
+            return {
+                "config": config_path,
+                "cutoff": cutoff.isoformat(),
+                "run_id": run_id,
+                "status": "skipped",
+                "reason": "crawl_locked",
+                "sources": [],
+                "totals": {},
+            }
+        ledger_conn = news_crawler.init_db(settings.db_path)
+        run_id = analysis_contract.new_id()
+        namespace = analysis_contract.get_namespace()
+        try:
+            news_crawler.create_crawl_run(
+                ledger_conn,
+                run_id,
+                namespace=namespace,
+                trigger="api_job",
+                trigger_ref=job_id,
+                days=(
+                    None
+                    if since
+                    else max(1, min(int(payload.get("days") or config.get("days", 3)), API_CRAWL_MAX_DAYS))
+                ),
+                since=str(since) if since else None,
+                cutoff_at=analysis_contract.format_utc(cutoff.astimezone(dt.timezone.utc)),
+                force=force,
+                workers=workers,
+                limit_per_source=limit_per_source,
+                planned_sources=len(sources),
+            )
+        except Exception:
+            ledger_conn.close()
+            raise
         results: list[dict[str, Any]] = []
         totals: dict[str, int] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(
-                    news_crawler.run_source,
-                    raw_source,
-                    config,
-                    settings.db_path,
-                    cutoff,
-                    force,
-                    limit_per_source,
-                ): raw_source
-                for raw_source in sources
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {
+                    pool.submit(
+                        news_crawler.run_source,
+                        raw_source,
+                        config,
+                        settings.db_path,
+                        cutoff,
+                        force,
+                        limit_per_source,
+                        run_id,
+                        namespace,
+                    ): raw_source
+                    for raw_source in sources
+                }
+                for future in concurrent.futures.as_completed(futures):
+                    raw_source = futures[future]
+                    try:
+                        name, counts = future.result()
+                    except Exception as exc:  # noqa: BLE001 - isolate one bad site
+                        LOG.exception("站点任务失败: %s", raw_source.get("name"))
+                        name = str(raw_source.get("name") or "unknown")
+                        counts = {"error": 1}
+                        results.append(
+                            {
+                                "name": name,
+                                "counts": counts,
+                                "error": analysis_contract.sanitize_log_text(
+                                    exc, limit=500
+                                ),
+                            }
+                        )
+                    else:
+                        results.append({"name": name, "counts": counts})
+                    for key, value in counts.items():
+                        totals[key] = totals.get(key, 0) + value
+            results.sort(key=lambda item: item["name"])
+            code = news_crawler.run_exit_code(totals)
+            news_crawler.finalize_crawl_run(
+                ledger_conn, run_id, total=totals, exit_code=code
+            )
+            return {
+                "config": config_path,
+                "cutoff": cutoff.isoformat(),
+                "run_id": run_id,
+                "sources": results,
+                "totals": totals,
             }
-            for future in concurrent.futures.as_completed(futures):
-                raw_source = futures[future]
-                try:
-                    name, counts = future.result()
-                except Exception as exc:  # noqa: BLE001 - isolate one bad site
-                    LOG.exception("站点任务失败: %s", raw_source.get("name"))
-                    name = str(raw_source.get("name") or "unknown")
-                    counts = {"error": 1}
-                    results.append({"name": name, "counts": counts, "error": str(exc)[:500]})
-                else:
-                    results.append({"name": name, "counts": counts})
-                for key, value in counts.items():
-                    totals[key] = totals.get(key, 0) + value
-
-        results.sort(key=lambda item: item["name"])
-        return {
-            "config": config_path,
-            "cutoff": cutoff.isoformat(),
-            "sources": results,
-            "totals": totals,
-        }
+        except KeyboardInterrupt:
+            try:
+                news_crawler.finalize_crawl_run(
+                    ledger_conn,
+                    run_id,
+                    total=totals,
+                    exit_code=130,
+                    status="aborted",
+                    error_category="interrupted",
+                    error_summary="crawl interrupted",
+                )
+            except Exception:
+                LOG.exception("记录中断运行失败")
+            raise
+        except BaseException as exc:
+            try:
+                news_crawler.finalize_crawl_run(
+                    ledger_conn,
+                    run_id,
+                    total=totals,
+                    exit_code=1,
+                    status="failed",
+                    error_category="internal",
+                    error_summary=analysis_contract.sanitize_error_summary(
+                        f"{type(exc).__name__}: {exc}"
+                    ),
+                )
+            except Exception:
+                LOG.exception("记录失败运行失败")
+            raise
+        finally:
+            ledger_conn.close()
     finally:
+        if acquired and lock is not None:
+            lock.release()
         # 无论前面哪一步抛错（配置加载/建库/并发执行），都释放本线程可能
         # 复用的浏览器，避免作业线程上的浏览器资源泄漏。
         close_thread_browser()
@@ -171,7 +308,8 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
             news_crawler.url_host_belongs_to_source(url, source_config)
         ):
             raise ValueError(
-                f"url={url!r} 不属于站点 {source!r} 配置的域名/源站；"
+                f"url={analysis_contract.sanitize_url_for_log(url)!r} "
+                f"不属于站点 {source!r} 配置的域名/源站；"
                 "请留空 source 以 on_demand 记录，或使用该站点配置中的地址"
             )
     else:
@@ -225,6 +363,7 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
                 url,
                 status="error",
                 error="无法抓取或抽取正文",
+                origin="api_extract",
             )
             raise RuntimeError("无法抓取或抽取正文，已记录为 error，可稍后重试")
         final_url = final_urls[-1] if final_urls else (
@@ -234,7 +373,8 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
             source_config
         ) and not news_crawler.url_host_belongs_to_source(final_url, source_config):
             raise ValueError(
-                f"url={final_url!r} 最终跳转到的站点不属于 source={source!r}；"
+                f"url={analysis_contract.sanitize_url_for_log(final_url)!r} "
+                f"最终跳转到的站点不属于 source={source!r}；"
                 "已拒绝以该站点名义写入"
             )
 
@@ -380,6 +520,7 @@ def execute_extract(payload: dict[str, Any], settings: Settings) -> dict[str, An
                 status=status,
                 error=error,
                 commit=False,
+                origin="api_extract",
             )
             if archive_payload is not None and archive_kind:
                 archive_to_write = {
