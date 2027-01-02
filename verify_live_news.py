@@ -349,6 +349,8 @@ def main() -> None:
     except Exception as exc:  # noqa: BLE001
         print(f"\nLIVE NEWS VERIFICATION FAILED: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    finally:
+        url_extract.close_thread_browser()
 
     print("\nLIVE NEWS VERIFICATION PASSED")
     print(

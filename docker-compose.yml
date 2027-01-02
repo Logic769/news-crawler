@@ -61,6 +61,11 @@ services:
       INSIGHT_URL: ${INSIGHT_URL-http://host.docker.internal:8020}
       INSIGHT_API_KEY: ${INSIGHT_API_KEY:-}
       ANALYZE_LIMIT: ${ANALYZE_LIMIT:-1000}
+      # 推/拉成对配置：这里开启 crawler outbox drain（推）前，insight 侧需
+      # 配置 STAGE_QUEUE_MODE=worker（拉）且 worker 健康；只开推会导致事件被
+      # ingest 接收却无人消费。默认仍关闭。crawler 默认 OUTBOX_DRAIN_READINESS_GATE=1，
+      # readiness 未就绪时 fail-closed 跳过 drain：route_active=0（切换前）保持
+      # 旧触发路线；route_active=1（已切换）后既不 drain 也不回落旧触发，避免双路/重复分析。
       OUTBOX_DRAIN_ENABLED: ${OUTBOX_DRAIN_ENABLED:-}
       OUTBOX_DRAIN_MAX_BATCHES: ${OUTBOX_DRAIN_MAX_BATCHES:-1}
       OUTBOX_DRAIN_INTERVAL_SECONDS: ${OUTBOX_DRAIN_INTERVAL_SECONDS:-60}
@@ -83,6 +88,8 @@ services:
       DB_BUSY_RETRY_TOTAL_SECONDS: ${DB_BUSY_RETRY_TOTAL_SECONDS:-35}
       OUTBOX_CAPABILITIES_PATH: ${OUTBOX_CAPABILITIES_PATH:-/v1/ingest/capabilities}
       OUTBOX_SCHEMA_NEGOTIATION_TTL_SECONDS: ${OUTBOX_SCHEMA_NEGOTIATION_TTL_SECONDS:-300}
+      # readiness 门禁：检查 insight /v1/ingest/readiness（含 STAGE_QUEUE_MODE=worker
+      # 与 worker 心跳等）；未就绪不 drain。与 OUTBOX_DRAIN_ENABLED 成对启用。
       OUTBOX_DRAIN_READINESS_GATE: ${OUTBOX_DRAIN_READINESS_GATE:-1}
       OUTBOX_READINESS_PATH: ${OUTBOX_READINESS_PATH:-/v1/ingest/readiness}
       OUTBOX_READINESS_TIMEOUT_SECONDS: ${OUTBOX_READINESS_TIMEOUT_SECONDS:-5}
@@ -116,6 +123,9 @@ services:
     container_name: news-crawler-api
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      # production 时要求 NEWS_API_KEY 非空，否则启动阶段直接失败（非 0 退出）；
+      # 默认 development 保持无 key 可用（仅 warning）。
+      APP_ENV: ${APP_ENV:-development}
       NEWS_DB: /app/data/news.db
       NEWS_CONFIG: /app/sources.local.json
       NEWS_API_KEY: ${NEWS_API_KEY:-}

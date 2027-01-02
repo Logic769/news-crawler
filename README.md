@@ -182,7 +182,7 @@ docker compose run --rm scheduler scheduler --once  # 立即执行一次，便�
 | `CRAWL_LOCK_FILE` | `/app/data/.crawl.lock`（compose） | scheduler 与 API crawl 共享的抓取文件锁路径（API 未显式配置时按 DB 同目录 `.crawl.lock` 推导） |
 | `SCHEDULER_LOCK_RETRY_SECONDS` | `60` | 锁冲突记录 skipped run 后的延迟重试秒数 |
 | `SCHEDULER_BACKOFF_BASE_SECONDS` / `SCHEDULER_BACKOFF_MAX_SECONDS` | `30` / `3600` | 子进程失败/来源退避的指数基数与上限（带 jitter，cap 截断 Retry-After） |
-| `OUTBOX_DRAIN_ENABLED` | 空（关闭） | 设为 `1`/`true` 时 scheduler 抓取后及等待期间投递 outbox |
+| `OUTBOX_DRAIN_ENABLED` | 空（关闭） | 设为 `1`/`true` 时 scheduler 抓取后及等待期间投递 outbox（推）；需与 insight 的 `STAGE_QUEUE_MODE=worker`（拉）成对启用。默认 `OUTBOX_DRAIN_READINESS_GATE=1`，readiness 未就绪会跳过 drain |
 | `OUTBOX_DRAIN_INTERVAL_SECONDS` / `OUTBOX_DRAIN_MAX_BATCHES` | `60` / `1` | outbox 后台 drain 间隔与每次最大批次数 |
 | `OUTBOX_DRAIN_BATCH_SIZE` / `OUTBOX_LEASE_SECONDS` / `OUTBOX_MAX_ATTEMPTS` | `20` / `60` / `8` | drain claim 批量、lease 时长、最大尝试次数（达到后 dead） |
 | `OUTBOX_BACKOFF_BASE_SECONDS` / `OUTBOX_BACKOFF_MAX_SECONDS` / `OUTBOX_TIMEOUT_SECONDS` / `OUTBOX_JITTER_RATIO` | `30` / `3600` / `10` / `0.2` | drain 退避、HTTP 超时与 jitter（启动/运行前校验） |
@@ -232,6 +232,7 @@ curl http://localhost:8000/v1/health
 | `NEWS_DB` | `/app/data/news.db` | SQLite 路径（compose 已设置） |
 | `NEWS_CONFIG` | 代码内 `sources.json`；compose 设为 `/app/sources.local.json` | 站点配置路径 |
 | `NEWS_API_KEY` | 空 | 设置后所有 `/v1` 业务接口校验 API Key；`/v1/health` 与文档保持开放 |
+| `APP_ENV` | `development` | 设为 `production` 时启动强校验：`NEWS_API_KEY` 为空/空白则拒绝启动并以非 0 退出；默认 `development` 保持无 key 兼容（仅 warning） |
 | `NEWS_API_BIND` | `127.0.0.1` | 仅 compose 的宿主机监听地址；需要局域网访问时设为 `0.0.0.0` |
 | `NEWS_API_PORT` | `8000` | 仅 compose 的宿主机映射端口 |
 | `NEWS_JOB_WORKERS` | `1` | 异步任务并发数；SQLite 单写者，建议保持 1 |
@@ -247,6 +248,8 @@ curl http://localhost:8000/v1/health
 | `NEWS_BACKUP_DIR` | `/app/backups`（compose） | 站点配置写入前的 JSON 备份目录；每次 `/v1/admin/sites` 变更都会在此保留一份 `sources_local_<时间戳>.json` |
 
 > 安全提示：未设置 `NEWS_API_KEY` 时接口完全开放。compose 默认只监听 `127.0.0.1`；如需局域网访问，请同时设置强随机 `NEWS_API_KEY` 再改 `NEWS_API_BIND=0.0.0.0`。`extract` 默认拒绝回环、内网与保留地址，并在每次 HTTP 重定向时重新校验目标；默认还禁用浏览器回退，避免通过页面 JS 绕过地址限制。确需抓取内网新闻时设置 `NEWS_ALLOW_PRIVATE_URLS=1`；确需浏览器渲染时再加 `NEWS_EXTRACT_ALLOW_BROWSER=1`。
+>
+> 生产部署建议设置 `APP_ENV=production`：此时若 `NEWS_API_KEY` 为空或只有空白，API 会在启动阶段直接失败（非 0 退出，不会进入建库/监听流程），避免以开放接口运行；只要 key 非空即强制鉴权，无需再设 `NEWS_REQUIRE_AUTH=1`。默认 `development`/`test` 环境保持原有兼容行为。
 >
 > 开启 `NEWS_EXTRACT_ALLOW_BROWSER=1` 等于放弃上述地址限制：Chromium 会自行解析 DNS 并跟随跳转，`extract` 只对初始 URL 与 HTTP 层的每一跳做校验。另外 DNS 解析与真正建连是两次独立查询，仍存在 DNS rebinding 的理论窗口。因此公网部署请始终设置 `NEWS_API_KEY`（或 `NEWS_REQUIRE_AUTH=1`），并保持浏览器回退关闭。
 

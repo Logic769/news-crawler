@@ -57,7 +57,7 @@ from news_api.models import (
     StatsOut,
 )
 from news_api.netguard import UnsafeUrlError, ensure_url_allowed
-from news_api.settings import Settings
+from news_api.settings import Settings, validate_production_settings
 from news_api.timeutil import normalize_db_bound, resolve_timezone
 
 LOG = logging.getLogger("news_api")
@@ -210,9 +210,11 @@ def _safe_validation_details(errors: Any) -> list[dict[str, Any]]:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    validate_production_settings(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        validate_production_settings(settings)
         Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
         conn = news_crawler.init_db(settings.db_path)
         conn.close()
