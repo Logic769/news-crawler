@@ -115,7 +115,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       # 只读门禁（stdlib、无 fix）：基础镜像 digest、constraints 使用、SBOM 与 constraints 绑定。
       - name: Verify supply chain inputs
@@ -208,7 +208,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       - name: Install dependencies
         run: |
