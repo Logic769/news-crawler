@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+LOG = logging.getLogger(__name__)
+
+_KNOWN_APP_ENVS = ("development", "production", "test")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -81,6 +86,11 @@ class Settings:
 def validate_production_settings(settings: Settings) -> None:
     """Fail fast in production when the API would start without authentication."""
     app_env = (settings.app_env or "").strip().lower()
+    if app_env not in _KNOWN_APP_ENVS:
+        LOG.warning(
+            "APP_ENV=%r 未知（可选 development/production/test），按非 production 处理",
+            app_env,
+        )
     if app_env != "production":
         return
     api_key = settings.api_key or ""

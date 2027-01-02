@@ -65,6 +65,35 @@ class ProductionStartupValidationTests(unittest.TestCase):
                 self.assertIn("NEWS_API_KEY", str(ctx.exception))
                 validate_production_settings(Settings(api_key="test-key", app_env=app_env))
 
+    def test_unknown_app_env_warns_and_is_allowed(self) -> None:
+        for app_env in ("prod", " Prod "):
+            with self.subTest(app_env=app_env), self.assertLogs(
+                "news_api.settings", level="WARNING"
+            ) as captured:
+                validate_production_settings(Settings(api_key=None, app_env=app_env))
+            self.assertTrue(
+                any("APP_ENV='prod'" in line for line in captured.output),
+                captured.output,
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "APP_ENV": "prod",
+                "NEWS_DB": str(Path(tmp) / "data" / "news.db"),
+                "NEWS_CONFIG": str(Path(tmp) / "missing-sources.json"),
+            }
+            with mock.patch.dict(os.environ, env, clear=True), self.assertLogs(
+                "news_api.settings", level="WARNING"
+            ) as captured:
+                settings = Settings.from_env()
+                app = create_app(settings)
+            self.assertEqual(settings.app_env, "prod")
+            self.assertIsNone(settings.api_key)
+            self.assertIs(app.state.settings, settings)
+            self.assertTrue(
+                any("APP_ENV='prod'" in line for line in captured.output),
+                captured.output,
+            )
+
     def test_production_with_key_creates_app_and_runs_lifespan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
